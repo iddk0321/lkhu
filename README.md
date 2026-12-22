@@ -45,13 +45,13 @@ Per-OS notes: [macOS](docs/installation/macos.md) · [Linux](docs/installation/l
 
 ## How it works
 
-**Encoding.** Each memory's scent is `0.6 × semantic + 0.4 × structural`. The semantic part is the snowflake-arctic-embed2 embedding; the structural part binds extracted key/value pairs (files, programming languages) to fixed unitary key vectors with circular convolution, then bundles them. Keys live in an append-only **codebook** generated once at install and backed up three times — new keys can be auto-discovered, but existing key vectors are never changed or regenerated.
+**Encoding.** Each memory's scent is `0.6 × semantic + 0.4 × structural`. The semantic part is the snowflake-arctic-embed2 embedding; the structural part binds extracted key/value pairs (files, programming languages) to fixed unitary key vectors with circular convolution, then bundles them. Keys live in a **codebook** generated once at install, backed up three times, and never changed or regenerated. If the file is lost or damaged, lkhu restores it from a backup.
 
-**Recall.** The query scent goes to FAISS (top-K×3 candidates), which get re-ranked by `similarity × (0.6 + 0.2 × strength + 0.2 × recency)`. Similarity is the primary, query-conditional signal; strength and recency are **multiplicative modulators**, not additive bonuses — so a globally-strong but off-topic memory can never outrank a clearly more similar one. Genuine hits (similarity ≥ 0.58) get a Hebbian strength boost (×1.05); every returned memory's access count still ticks up. The winners are bundled into one composite scent. No LLM involved.
+**Recall.** The query scent goes to FAISS (top-K×3 candidates), which get re-ranked by `similarity × (0.6 + 0.2 × strength + 0.2 × recency)`. Similarity is the primary, query-conditional signal; strength and recency are **multiplicative modulators**, not additive bonuses — so a globally-strong but off-topic memory can never outrank a clearly more similar one. Genuine hits (similarity ≥ 0.58) get a Hebbian strength boost (×1.05). What the current session already holds in its **working memory** is skipped, so no memory is injected twice. The winners are bundled into one composite scent. No LLM involved.
 
-**Decoding (3-tier).** Turning a scent back into language: ① short audit excerpts (~70% of cases), ② unbinding key vectors from the composite and matching against a local vocabulary (~25%), ③ LLM fallback capped at 80 tokens (<5% — and if no LLM is wired in, which is the default install, this tier degrades to a plain audit excerpt: zero LLM calls even here). A natural-language shadow copy (`audit_text`) is always kept for your visibility — but it's never the search target.
+**Decoding (3-tier).** Turning a scent back into language: ① if every recalled memory is short, show each as a line, ② otherwise unbind key vectors from the composite to read out facts (`FILE=…, LANGUAGE=…`) above a one-line excerpt of each memory, ③ if there are no facts, the excerpt alone (or an LLM capped at 80 tokens, if you wire one in; the default install makes zero LLM calls even here). Only this decoded text enters the conversation. A natural-language shadow copy (`audit_text`) is always kept for your visibility — but it's never the search target.
 
-**Biomimetic lifecycle.** Daily at 03:00 UTC: strength decays ×0.99 and each session's memories consolidate into a summary scent (a weighted vector sum — 0 LLM calls). Weekly on Sunday: near-duplicates (cosine > 0.95) merge, and memories weaker than 0.1 and older than 30 days are archived, not deleted. See [neuroscience mapping](docs/neuroscience.md) and [architecture](docs/architecture.md).
+**Biomimetic lifecycle.** Daily at 03:00: strength decays ×0.99, each session's memories consolidate into a summary scent (a weighted vector sum — 0 LLM calls), and a snapshot is taken. A machine that was asleep catches up. Weekly on Sunday: near-duplicates (cosine > 0.95) merge, and memories weaker than 0.1 and older than 30 days are archived, not deleted. See [neuroscience mapping](docs/neuroscience.md) and [architecture](docs/architecture.md).
 
 **Multilingual by construction.** snowflake-arctic-embed2 is a multilingual embedder and lkhu has no per-language keyword lists, so memories work across languages. Example (Korean input shown for illustration):
 
@@ -83,7 +83,7 @@ They're different answers to the same question, and you can learn a lot by readi
 
 ## What's inside
 
-**Automatic memory (hooks).** Three Claude Code hooks, all zero-LLM: `SessionStart` injects recent memories, `UserPromptSubmit` recalls related memories and saves your prompt, `Stop` saves the assistant's final reply. System noise and `<private>…</private>` blocks are stripped before saving, and code/tool dumps are stripped from assistant replies. Details: [docs/auto-memory.md](docs/auto-memory.md).
+**Automatic memory (hooks).** Three Claude Code hooks, all zero-LLM: `SessionStart` brings back your strongest memories and what the last days were about, `UserPromptSubmit` injects what the prompt brings to mind and saves the prompt, `Stop` saves the assistant's final reply. System noise and `<private>…</private>` blocks are stripped before saving, and code/tool dumps are stripped from assistant replies. Details: [docs/auto-memory.md](docs/auto-memory.md).
 
 **MCP tools.** Claude can call `recall`, `remember`, `forget`, `recall_session`, `status`, and `export` directly. Reference: [docs/api-reference.md](docs/api-reference.md).
 
@@ -99,13 +99,14 @@ They're different answers to the same question, and you can learn a lot by readi
 | `lkhu forget "query" --confirm` | Archive matching memories (audit preserved) |
 | `lkhu dashboard` | Open the web dashboard in your browser |
 | `lkhu export` / `lkhu import <file>` | Move audit data between machines as JSONL |
-| `lkhu backup` | Snapshot the codebook and database |
+| `lkhu backup` | Take a snapshot now (the daemon takes one every night) |
+| `lkhu stop` | Stop the daemon (it restarts when needed) |
 | `lkhu eval` | Score recall / noise / multilingual / save-filter on a fixed gold corpus (isolated; never touches your memories) |
 | `lkhu reembed` | Rebuild all memory vectors with the current embedding model (run after switching models) |
 
 **Dashboard.** A self-contained local web page served by the daemon — stat cards, lifecycle flow, strength/age distributions, and a sortable memory table that refreshes every 5 seconds.
 
-**Daemon architecture.** A single resident daemon owns the engine (SQLite + FAISS); hooks, the MCP server, and the dashboard are thin HTTP clients of it, so they always see one consistent index. It starts automatically when needed. Storage details: [docs/storage.md](docs/storage.md).
+**Daemon architecture.** A single resident daemon owns the engine (SQLite + FAISS); hooks, the MCP server, the CLI, and the dashboard are thin HTTP clients of it, so they always see one consistent index. It starts automatically when needed. Storage details: [docs/storage.md](docs/storage.md).
 
 ## Development
 

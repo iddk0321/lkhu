@@ -38,13 +38,13 @@ lkhu export      # dump every memory's natural-language text to JSONL
 │   └── 2026-06/                  # Month directory
 │       └── 11.jsonl              # Day file, append-only JSONL
 ├── backups/
-│   ├── daily/  weekly/  monthly/ # `lkhu backup` writes timestamped dirs into daily/
-└── logs/                         # Server / consolidation / cleanse logs
+│   └── daily/ weekly/ monthly/   # Automatic snapshots; `lkhu backup` adds to manual/
+└── logs/daemon.log               # Failed requests and lifecycle runs (rotated)
 ```
 
 Two things live **outside** this tree on purpose:
 
-- `~/Documents/lkhu_codebook.backup.npy` — the third codebook backup, kept in your Documents folder so it survives even if the data dir is wiped.
+- `~/Documents/lkhu_codebook.backup.npy` — the third codebook backup, kept in your Documents folder so it survives even if the data dir is wiped. If `LKHU_DATA` relocates the store, this copy goes to its `backups/` folder instead, so that a second store never touches the main one's backup.
 - `config.yaml` — in the OS config dir, per platform convention.
 
 ## How one memory is written
@@ -82,8 +82,10 @@ CREATE TABLE memories (
     kind             TEXT NOT NULL DEFAULT 'turn',       -- turn | explicit | summary | merged
     audit_text       TEXT NOT NULL DEFAULT '',           -- natural-language shadow
     source_ids       TEXT NOT NULL DEFAULT '[]',         -- JSON: origins of summary/merged rows
-    archived         INTEGER NOT NULL DEFAULT 0          -- 1 = excluded from search
+    archived         INTEGER NOT NULL DEFAULT 0,         -- 1 = excluded from search
+    label            TEXT NOT NULL DEFAULT ''            -- what an explicit memory is: decision, …
 );
+-- meta(key, value): checksum of the codebook and name of the model that made these scents
 -- Indexes: idx_session(session_id), idx_archived(archived)
 ```
 
@@ -97,14 +99,14 @@ CREATE TABLE memories (
 
 ```python
 # store: numpy float32 array → bytes
-blob = np.ascontiguousarray(vec, dtype=np.float32).tobytes()   # 4096 bytes
+blob = np.ascontiguousarray(vec, dtype=np.float32).tobytes()  # 4096 bytes
 # restore: bytes → numpy array
-vec = np.frombuffer(blob, dtype=np.float32)                    # shape (1024,)
+vec = np.frombuffer(blob, dtype=np.float32)  # shape (1024,)
 ```
 
 ## FAISS — the search index (rebuilt, not trusted)
 
-There is a reserved path for `vectors.faiss`, but in practice **the index is rebuilt in memory from SQLite every time the engine opens** (`_rebuild_index`), and again after any archive or delete. SQLite is the truth; FAISS is a disposable accelerator. A stale index file can never disagree with the database, because the database always wins.
+The index is never written to disk. **It is rebuilt in memory from SQLite every time the engine opens** (`_rebuild_index`) and kept in step with every write. SQLite is the truth; FAISS is a disposable accelerator. There is no stale index file that could disagree with the database.
 
 - **Index type:** `IndexIDMap2(IndexFlatIP(1024))`. Scents are L2-normalized, so inner product equals cosine similarity. `IDMap2` tags each vector with its SQLite `rowid`, so a search hit maps straight back to its row.
 - **Search flow:** top-K×3 candidates by the query scent → re-rank by `similarity × (0.6 + 0.2·(strength/max_strength) + 0.2·recency)` → top-K. Similarity is the query-conditional primary signal; strength and recency are *multiplicative modulators*, not additive bonuses (`core/recall.py`).
@@ -114,9 +116,10 @@ There is a reserved path for `vectors.faiss`, but in practice **the index is reb
 
 `core/codebook.py`. The key-scent dictionary: 15 named keys (`K_USER`, `K_TOPIC`, `K_FILE`, `K_LANGUAGE`, ...) each mapped to a unitary 1024-dim vector. Every structural scent in every memory was built by binding values to these keys — **lose the codebook and every stored vector becomes uninterpretable noise**. That's why it gets DNA-level protection:
 
-- **Regeneration guard.** `Codebook.save()` raises `FileExistsError` rather than overwrite an existing codebook. `lkhu init` and `lkhu install` only generate one if none exists.
+- **Regeneration guard.** `Codebook.save()` raises `FileExistsError` rather than overwrite an existing codebook. `lkhu install` only generates one for a store that never had one. If the store holds memories but every copy of its codebook is gone, it stops with an error instead.
 - **Checksum guard.** The sidecar `codebook.npy.meta.json` stores a SHA-256 checksum of the matrix bytes plus the key list; `load()` verifies both and refuses a corrupted or truncated file.
-- **Triple backup.** Saved to `codebook.npy`, replicated to `codebook.backup.npy` in the data dir, and to `~/Documents/lkhu_codebook.backup.npy` — each with its own meta sidecar.
+- **Triple backup.** Saved to `codebook.npy`, replicated to `codebook.backup.npy` in the data dir, and to `~/Documents/lkhu_codebook.backup.npy` — each with its own meta sidecar. A backup that belongs to another store is never overwritten.
+- **Automatic recovery.** If the codebook is missing or fails its checksum, it is restored from the first intact backup whose checksum matches the one recorded in `memories.db`. The damaged file is kept as `*.damaged`.
 
 The file itself is tiny: a `(15, 1024)` float32 matrix, 61,568 bytes (15 × 1024 × 4 + numpy header).
 
@@ -152,20 +155,21 @@ The audit log is also lkhu's **interchange format** — `lkhu export` and `lkhu 
 
 ## short_term.npy — the accumulator
 
-`core/short_term.py`. The hippocampal short-term buffer: a single unnormalized 1024-dim vector into which every new scent is summed. It decays fast (×0.7 per day, applied by the nightly job — effectively gone in 3 days), so only themes that keep recurring stay strong. (The nightly consolidation itself builds its session summaries from the SQLite rows, not from this vector.) One vector, one `.npy` file, saved on engine close.
+`core/short_term.py`. The hippocampal short-term buffer: a single unnormalized 1024-dim vector into which every new scent is summed. It decays fast (×0.7 per day, applied by the nightly job — effectively gone in 3 days), so only themes that keep recurring stay strong. A new session starts by recalling whatever resonates with this vector: what the last few days were about. (The nightly consolidation builds its session summaries from the SQLite rows, not from this vector.) One vector, one `.npy` file, saved on engine close.
 
 ## ⏳ How the data changes over time
 
-A background scheduler (APScheduler, embedded in the `lkhu daemon` process — no OS cron) rewrites these files on a fixed rhythm. All times are **UTC**.
+A background scheduler (APScheduler, embedded in the `lkhu daemon` process — no OS cron) rewrites these files on a fixed rhythm. All times are **local**.
 
-> **Catch-up on startup.** The cron only fires while the daemon is alive at the scheduled wall-clock time, so a laptop that sleeps through 03:00 would otherwise never decay or consolidate. To fix that, the daemon runs `engine.run_due_lifecycle()` on launch and replays any overdue job: it runs the daily job (decay + consolidation) if more than 20 h have elapsed since the last run, and the weekly cleanse if more than 7 days have. The last-run timestamps live in `lifecycle_state.json`. On a brand-new store it seeds the weekly clock without cleansing, so the first real cleanse lands a week out.
+> **Catch-up.** Jobs missed while the machine was asleep or the daemon was down run as soon as possible: the daily job if more than 20 h have elapsed since the last run, the weekly cleanse if a Sunday was missed. The last-run timestamps live in `lifecycle_state.json`. Decay covers the days that really passed, up to 30.
 
 | Operation | When | What changes on disk |
 |-----------|------|---------------------|
-| **Decay** | Daily 03:00 UTC | Every `strength` ×0.99; short-term vector ×0.7 |
-| **Consolidation** | Daily 03:00 UTC | Sessions with ≥3 memories (last 2 days) get one `kind='summary'` row (strength 1.2) — strength-weighted vector sum, 0 LLM calls |
-| **Glymphatic cleanse** | Sunday 03:30 UTC | Pairs with cosine > 0.95 merge into a `kind='merged'` row; memories with strength < 0.1 *and* age > 30 days get `archived=1` |
-| **Hebbian boost** | On every recall | Recalled rows: `strength` ×1.05 (cap 1.5), `access_count` +1, `last_accessed_at` updated |
+| **Decay** | Daily 03:00 | Every `strength` ×0.99 and the short-term vector ×0.7, per day that passed |
+| **Consolidation** | Daily 03:00 | Sessions with ≥3 memories since the last run (at least 2 days back) get one `kind='summary'` row (strength 1.2) — strength-weighted vector sum, 0 LLM calls. A session that continued gets a new summary, and the old one is archived |
+| **Glymphatic cleanse** | Sunday 03:30 | Pairs with cosine > 0.95 merge into a `kind='merged'` row; memories with strength < 0.1 *and* age > 30 days get `archived=1` |
+| **Hebbian boost** | On every recall | Every returned row: `access_count` +1. Genuine matches (similarity ≥ 0.58): `strength` ×1.05 (cap 1.5), `last_accessed_at` updated |
+| **Snapshots** | Daily, weekly, monthly | A copy of codebook, database, and short-term scent in `backups/`. By default 30 daily, 12 weekly, and all monthly ones are kept (`backup.*_retention`) |
 
 > **Archive, not delete.** `lkhu forget` and the cleanse set `archived=1` — the row stays in SQLite with its `audit_text` intact, it's just removed from the search index. Nothing in the automatic lifecycle ever hard-deletes a memory. The biology behind these numbers is in [neuroscience.md](./neuroscience.md).
 
@@ -177,7 +181,7 @@ A background scheduler (APScheduler, embedded in the `lkhu daemon` process — n
 lkhu backup
 ```
 
-Copies `codebook.npy` and `memories.db` to `backups/daily/<UTC timestamp>/` inside the data dir. Cheap and instant — run it whenever you like. (The codebook additionally has its standing triple backup, independent of this command.)
+Takes a snapshot (codebook, database, short-term scent) into `backups/manual/<UTC timestamp>/` inside the data dir. The daemon already takes one every night, so this is for right before something risky. Manual snapshots are never rotated away. To restore one, run `lkhu stop` and copy its files back into the data dir.
 
 ### Export — your data in plain text
 
@@ -194,7 +198,7 @@ Dumps the audit records — every memory's natural-language text plus id, kind, 
 lkhu import my-memories.jsonl
 ```
 
-Reads each record and **re-observes** its `audit_text` under its original `session_id`. That word matters: import re-encodes the text with the *destination* machine's codebook and embedder, so memories transfer cleanly even though codebooks are machine-unique. Natural language is the portable layer; vectors are regenerated locally.
+Reads each record and encodes its `audit_text` again with the *destination* machine's codebook and embedder, so memories transfer cleanly even though codebooks are machine-unique. Id, kind, label, session, and creation time are kept, and importing the same file twice adds nothing. Strength is not part of the export, so it starts fresh. Natural language is the portable layer; vectors are regenerated locally.
 
 ### Re-embed — after switching models
 
@@ -202,7 +206,7 @@ Reads each record and **re-observes** its `audit_text` under its original `sessi
 lkhu reembed --yes
 ```
 
-Vectors are model-specific: a scent encoded by one embedder is meaningless to another, so recall breaks the moment you change `encoder.model`. `reembed` walks every memory (archived included), re-encodes its `audit_text` with the *current* embedder, and **replaces the stored vector in place** — metadata, `strength`, `access_count`, and the audit shadow are all preserved. The codebook stays untouched: it depends on the dimension (1024), not the model, so any other 1024-dim model reuses it. Run this once after the switch, then recall is back to normal.
+Vectors are model-specific: a scent encoded by one embedder is meaningless to another. The store records which model made its scents, and when `encoder.model` names a different one, lkhu refuses to mix them until you run `reembed` (`lkhu doctor` tells you). It stops the daemon, re-encodes the `audit_text` of every turn and explicit memory (archived included) with the configured embedder, and bundles summaries and merges again from their rebuilt sources. Metadata, `strength`, `access_count`, and the audit shadow are all preserved. The short-term scent starts over. The codebook stays untouched: it depends on the dimension (1024), not the model, so any other 1024-dim model reuses it.
 
 ### Reset — the nuclear option
 
@@ -210,7 +214,7 @@ Vectors are model-specific: a scent encoded by one embedder is meaningless to an
 lkhu reset --confirm
 ```
 
-Deletes the codebook, its in-dir backup, `memories.db`, `vectors.faiss`, `short_term.npy`, the entire `audit/` directory, and all `.meta.json` sidecars. Without `--confirm` it refuses and exits with code 1. The Documents-folder codebook backup (`~/Documents/lkhu_codebook.backup.npy`) is intentionally left untouched — a last lifeline if you reset by mistake.
+Stops the daemon, then deletes `memories.db`, the codebook and its in-dir backup, `short_term.npy`, `audit/`, and `logs/`. Without `--confirm` it refuses and exits with code 1. The snapshots in `backups/` and the Documents-folder codebook backup are intentionally left untouched — a last lifeline if you reset by mistake. **The snapshots still contain your old memories**, so delete `backups/` yourself if you want them gone.
 
 ## Inspecting what's stored
 
@@ -255,7 +259,7 @@ sqlite3 "$HOME/Library/Application Support/lkhu/memories.db" \
 | `audit/*.jsonl` | JSONL | Natural-language shadow — your eyes, export/import | ❌ (never searched) |
 | `short_term.npy` | numpy | Short-term accumulator of recent scents | — |
 | `lifecycle_state.json` | JSON | Last-run timestamps for daily/weekly jobs (catch-up on startup) | — |
-| `backups/` | Copies | `lkhu backup` snapshots of codebook + db | — |
+| `backups/` | Copies | Automatic and manual snapshots of codebook + db + short-term scent | — |
 
 **The design in one sentence:** search, association, and forgetting all happen in vector space; natural language is kept only as the human-facing port — which is why lkhu barely ever calls an LLM, and why everything fits in a few files you fully own.
 

@@ -2,6 +2,51 @@
 
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+A pass over the whole code against the original design. Several parts existed but were not
+connected, or could not work as written.
+
+**After upgrading, end the running `lkhu daemon` process once** (or restart the computer). The old
+daemon has no stop command. Later upgrades replace it automatically. If you had set
+`encoder.model`, it was ignored until now: run `lkhu reembed --yes` to convert your memories.
+
+### Changed
+- **Only decoded text enters the conversation.** The hooks used to inject the stored texts and
+  bypass the decoder. The MCP `recall` tool returned them in full next to the decoded text. It
+  now adds them only with `full=true`.
+- **Working memory works.** It was never connected. Each session now knows which memories are
+  already in the conversation and does not get them again. Weak matches are not injected.
+- **Short-term memory works.** It was written but never read. A new session now starts with the
+  strongest memories plus whatever resonates with the last few days.
+- **Decoder Tier 2 works.** Its threshold (0.7) was above the highest value a scent can reach
+  (0.55), so it never fired.
+- **Summaries say something.** They read `[session X: merged N items]` and ranked at the top. They
+  now quote the most central members, and a session that continues is consolidated again.
+- **Forgetting follows the calendar.** Days while the machine was off now count (up to 30), and
+  sessions from before a gap are still consolidated.
+- **Nightly jobs run at night.** 03:00 was UTC, and the Sunday job ran on Monday. Both are local
+  time now, and a job missed during sleep runs on wake-up.
+- `remember` keeps its `kind` and shows it. `init` and `install` are the same command. The CLI goes
+  through the daemon.
+
+### Added
+- Automatic daily, weekly, and monthly snapshots with retention, `lkhu stop`, a daemon log, and a
+  token-savings estimate in `lkhu status`.
+
+### Fixed
+- **Codebook safety.** A missing or damaged codebook is restored from its backups. Before,
+  `lkhu install` generated a new one and overwrote the backups with it. Relocated stores and test
+  runs no longer overwrite the backup in Documents.
+- **`forget` could archive unrelated memories.** It archived the five nearest ones, however far
+  away. It now requires a real match, and shows the matches first.
+- **`encoder.model` was ignored.** It is honoured now, and scents of different models are never
+  mixed. `reembed` rebuilds summaries from their members instead of from their caption.
+- **Broken Claude config files are left alone.** One with a syntax error used to be replaced,
+  losing the user's other settings.
+- **Web pages could reach the daemon.** Requests with a foreign `Host` or `Origin` are refused.
+- `import` keeps ids, kinds, and dates. `export` writes relative to where you run it.
+
 ## [0.1.0] — 2026-06-16
 
 First release. lkhu (Like Human) gives Claude Code a memory that works like a human brain:

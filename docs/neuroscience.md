@@ -51,7 +51,7 @@ and the exact parameter that governs it.
 
 | Brain mechanism | lkhu component | Parameter / behavior |
 |---|---|---|
-| Working memory (prefrontal cortex) | `WorkingMemory` | RAM deque, max 50 turns, 30-min idle-flush rule |
+| Working memory (prefrontal cortex) | `WorkingMemory` | per session: what is already in the conversation (max 50, 30-min idle rule) |
 | Hippocampal buffer (short-term index) | `ShortTermBundle` | single accumulated scent, decays ×0.7/day |
 | Long-term cortical storage | `LongTermVault` | SQLite (source of truth) + FAISS index |
 | Hebbian plasticity ("fire together, wire together") | `RecallEngine` | strength ×1.05 on recall (gated to genuine hits, sim ≥ 0.58), capped at 1.5 |
@@ -66,10 +66,12 @@ Source: `src/lkhu/core/` — `working_memory.py`, `short_term.py`, `long_term.py
 ## Working memory: the prefrontal buffer
 
 Human working memory holds a handful of items for a short while — enough to follow a
-conversation, not enough to be a permanent record. lkhu's `WorkingMemory` is a RAM-resident
-deque capped at **50 turns** (oldest evicted first) with a **30-minute** idle-flush rule —
-`working_memory.max_turns` and `flush_idle_minutes` in the config. It is volatile by design
-and never the long-term store.
+conversation, not enough to be a permanent record. lkhu's `WorkingMemory` does the same for
+each running session: it knows which memories are already in the conversation, because they were
+just said or just recalled. Recall skips those, so nothing is repeated and paid for twice. It
+holds at most **50 items** (oldest evicted first) and forgets a session after **30 idle
+minutes** — `working_memory.max_turns` and `flush_idle_minutes` in the config. When the context
+is cleared or compacted, it starts over too.
 
 The same "not every passing remark deserves to be permanent" instinct governs what enters the
 store from a live session. The auto-memory hooks strip system blocks, code/tool dumps, and
@@ -87,23 +89,20 @@ fast-but-fragile buffer and the slow-but-durable store are different systems.
 lkhu mirrors this split:
 
 - **Short-term** lives in `ShortTermBundle` — a single accumulated scent vector that decays
-  fast (**×0.7 per day**, ~3-day retention). It captures the gist of recent activity.
+  fast (**×0.7 per day**, ~3-day retention). It captures the gist of recent activity, and a
+  new session wakes up with the memories that resonate with it.
 - **Long-term** lives in `LongTermVault` — SQLite as the single source of truth, with a FAISS
   index rebuilt from it for cosine search.
 - **Consolidation** runs on a schedule inside the daemon's APScheduler (`Consolidator`,
-  nightly at **03:00 UTC**). For each session over the last 2 days with at least
+  nightly at **03:00** local time). For each recent session with at least
   `min_session_size = 3` memories, it computes a **strength-weighted bundle** of that session's
-  turns into a single `summary` memory (strength `1.2`, with an `audit_text` like
-  `[session X: merged N items]`).
+  turns into a single `summary` memory (strength `1.2`, quoting the
+  two members closest to its scent).
 
-The scheduler only fires while the daemon is awake at the scheduled wall-clock time, so on a
-laptop that sleeps through 03:00 the nightly job used to be silently skipped. The daemon now
-closes that gap with a **startup catch-up**: on boot it calls `engine.run_due_lifecycle()`,
-which runs the daily job (decay + consolidation) if more than 20 h have passed since it last
-ran, and the weekly job (glymphatic cleanse) if more than 7 days have. The last-run timestamps
-live in `lifecycle_state.json`, and a brand-new store seeds the weekly clock without cleansing
-(there is nothing to clean yet). So the lifecycle actually happens on real, intermittently-on
-machines — not only on a server that stays up at 03:00.
+A laptop is often asleep at 03:00, so missed work is caught up as soon as the daemon runs again:
+the daily job if more than 20 h have passed since it last ran, and the weekly job if a Sunday was
+missed. Decay covers the days that really passed, up to 30, so a long break is not a year of
+forgetting. The last-run timestamps live in `lifecycle_state.json`.
 
 Here's the part that matters: consolidation uses **zero LLM calls.** Where an append-only
 system would call out to a language model to "summarize this session," lkhu just adds vectors
@@ -155,7 +154,7 @@ clearly-better match. (Recency here has a 7-day half-life.) See
 In 1885 Hermann Ebbinghaus measured his own memory and found that retention drops off roughly
 exponentially over time unless a memory is refreshed. lkhu's `DecayEngine` applies that curve
 directly: **every memory's strength is multiplied by 0.99 once per day** (the daily job, again
-at 03:00 UTC).
+at 03:00).
 
 That's a gentle slope — about a 1% loss per day for an untouched memory — and a single gated
 Hebbian ×1.05 on recall more than reverses one day of decay. The two forces together produce
@@ -174,7 +173,7 @@ While you sleep, the brain's glymphatic system flushes metabolic waste that buil
 waking hours. It's literal cleanup — and memory benefits from the equivalent: pruning
 redundancy and clearing what's no longer load-bearing.
 
-lkhu's `GlymphaticCleaner` runs weekly (**Sunday 03:30 UTC**) and does two things:
+lkhu's `GlymphaticCleaner` runs weekly (**Sunday 03:30**) and does two things:
 
 1. **Merge near-duplicates.** Any pair of memories with cosine similarity **> 0.95** is fused
    into one `merged` memory: the normalized sum of the two vectors, taking the higher of the
@@ -256,7 +255,7 @@ exception, not the rule.
 | Tier | Method | LLM? | Typical share |
 |---|---|---|---|
 | 1 | Join short `audit_text` excerpts (each < 150 chars) | No | ~70% |
-| 2 | `unbind` the composite scent against codebook keys, match audit vocabulary (≥2 keys, cosine ≥ 0.7) | No | ~25% |
+| 2 | `unbind` the composite scent against codebook keys, match audit vocabulary (≥2 keys, cosine ≥ 0.25), shown above one-line excerpts | No | ~25% |
 | 3 | LLM fallback, capped at 80 tokens (or non-LLM extractive excerpt if no LLM is wired in) | Sometimes | **<5%** |
 
 So roughly **95% of decodes touch no language model at all.** Even Tier 3 has a hard 80-token

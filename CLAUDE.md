@@ -45,9 +45,10 @@ lkhu/
 │   │   ├── encoder.py decoder.py vsa.py codebook.py
 │   │   ├── working_memory.py short_term.py long_term.py
 │   │   ├── recall.py consolidator.py glymphatic.py decay.py audit.py
+│   │   ├── engine.py lifecycle.py backup.py noise.py stats.py memory.py metrics.py
 │   ├── platform/      # OS-difference isolation
-│   │   ├── paths.py ollama.py mcp_config.py scheduler.py process.py
-│   ├── server/        # mcp.py tools.py
+│   │   ├── paths.py ollama.py mcp_config.py json_config.py scheduler.py process.py setup.py
+│   ├── server/        # daemon.py client.py hooks.py dashboard.py mcp.py tools.py
 │   └── config/        # defaults.yaml loader.py
 ├── tests/             # unit/ integration/ platform/
 ├── docs/
@@ -79,10 +80,11 @@ Run every Python command with `.venv` activated. `.venv` is included in `.gitign
 ## Core algorithm summary
 
 - **encode**: semantic scent (0.6) + structural scent (0.4). Structure = Σ bind(key, value)
-- **recall**: FAISS top-K×3 → re-rank (similarity × (0.6 + 0.2·strength + 0.2·recency); strength/recency are multiplicative modulators, not additive bonuses) → gated Hebbian strength update (only candidates ≥ reinforce_sim_threshold) → synthesized scent
-- **decode (3-tier)**: ① audit excerpt ② key unbind probe ③ LLM fallback (80 tokens)
+- **recall**: FAISS top-K×3 → re-rank (similarity × (0.6 + 0.2·strength + 0.2·recency); strength/recency are multiplicative modulators, not additive bonuses) → skip what the session's working memory holds → gated Hebbian strength update (only candidates ≥ reinforce_sim_threshold) → synthesized scent
+- **decode (3-tier)**: ① audit excerpt ② key unbind probe ③ LLM fallback (80 tokens; a non-LLM excerpt when no LLM is wired in). Only decoded text enters the conversation, never full audit_text
 - **consolidate**: per-session weighted sum of scents (0 LLM calls)
-- **decay**: daily ×0.99, reinforced ×1.05 on recall
+- **wake** (session start): strongest memories + what resonates with the short-term scent
+- **decay**: ×0.99 per elapsed day, reinforced ×1.05 on recall
 - **cleanse**: merge similarity > 0.95, prune strength < 0.1 & 30 days+
 
 ## References

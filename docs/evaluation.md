@@ -72,7 +72,8 @@ never flipping a clearly-higher-similarity result.
 An optional `recall.min_similarity` cosine floor (default `0.0`, i.e. off) can drop
 low-similarity candidates before re-ranking, trimming the noise rate at the cost of occasionally
 losing a marginal hit. The right value is embedder-specific (around `0.30` for
-snowflake-arctic-embed2), so it ships disabled.
+snowflake-arctic-embed2), so it ships disabled for explicit recalls. Memories injected automatically on every prompt use
+their own floor, `recall.inject_min_similarity` (default `0.30`).
 
 ## Determinism
 

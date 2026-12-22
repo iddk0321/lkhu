@@ -36,7 +36,7 @@ Set `encoder.model` in your user `config.yaml` (in the OS config dir, e.g. `~/.c
 lkhu reembed --yes
 ```
 
-Existing vectors were computed by the old model and live in a different space, so recall breaks until you re-embed; `reembed` rebuilds every scent with the new model while preserving each memory's text, strength, and metadata. Stop the daemon / Claude Code first, since they hold the same store. The codebook is keyed to the **dimension** (1024), not the model — so any other 1024-dim model keeps your codebook and only needs a `reembed`.
+Existing vectors were computed by the old model and live in a different space, so recall breaks until you re-embed; `reembed` rebuilds every scent with the new model while preserving each memory's text, strength, and metadata. It stops the daemon by itself. Until you run it, lkhu refuses to mix the two spaces, and `lkhu doctor` says so. The codebook is keyed to the **dimension** (1024), not the model — so any other 1024-dim model keeps your codebook and only needs a `reembed`.
 
 ### What if Ollama is down?
 
@@ -86,7 +86,7 @@ It's the point. Like the Ebbinghaus forgetting curve, every memory's strength de
 
 ### Is the codebook really unrecoverable if lost?
 
-Yes — the codebook is the key dictionary that all structural binding is built on, and it cannot be regenerated identically (its seed is random and the code refuses to overwrite an existing one). That's why `lkhu install` creates it with a triple backup: `codebook.npy` and `codebook.backup.npy` in the data directory, plus `lkhu_codebook.backup.npy` in your Documents folder. Run `lkhu backup` periodically for timestamped copies of the codebook and database. Worst case, the audit shadow log still exists: `lkhu export` + `lkhu import` rebuilds your memories under a fresh codebook, at the cost of strengths and history.
+Yes — the codebook is the key dictionary that all structural binding is built on, and it cannot be regenerated identically (its seed is random and the code refuses to overwrite an existing one). That's why `lkhu install` creates it with a triple backup: `codebook.npy` and `codebook.backup.npy` in the data directory, plus `lkhu_codebook.backup.npy` in your Documents folder. A lost or damaged copy is restored from the others automatically, and the daemon takes a snapshot of the codebook and database every night. Worst case, the audit shadow log still exists: move `memories.db` away, run `lkhu install`, and `lkhu import` the files under `audit/`. That rebuilds your memories under a fresh codebook, at the cost of their strengths.
 
 ## Under the hood
 
