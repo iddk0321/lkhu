@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from lkhu.platform import mcp_config
 
 
@@ -43,3 +45,13 @@ def test_env_override(monkeypatch, tmp_path) -> None:
     target = tmp_path / "custom" / "claude.json"
     monkeypatch.setenv("LKHU_CLAUDE_CONFIG", str(target))
     assert mcp_config.claude_config_path() == target
+
+
+def test_broken_config_is_never_overwritten(tmp_path) -> None:
+    """A typo in the user's file must not cost them their other settings."""
+    cfg = tmp_path / "claude.json"
+    cfg.write_text('{"mcpServers": {"other": {}},}')
+    with pytest.raises(ValueError, match="not valid JSON"):
+        mcp_config.register(cfg)
+    assert cfg.read_text() == '{"mcpServers": {"other": {}},}'
+    assert mcp_config.is_registered(cfg) is False

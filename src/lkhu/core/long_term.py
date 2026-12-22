@@ -11,13 +11,15 @@ import functools
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Concatenate, ParamSpec, TypeVar
 
 import faiss
 import numpy as np
 
-from lkhu.core.memory import Memory
+from lkhu.core.memory import Memory, now_iso
 
 __all__ = ["LongTermVault"]
 
@@ -38,18 +40,31 @@ CREATE TABLE IF NOT EXISTS memories (
     kind            TEXT NOT NULL DEFAULT 'turn',
     audit_text      TEXT NOT NULL DEFAULT '',
     source_ids      TEXT NOT NULL DEFAULT '[]',
-    archived        INTEGER NOT NULL DEFAULT 0
+    archived        INTEGER NOT NULL DEFAULT 0,
+    label           TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key             TEXT PRIMARY KEY,
+    value           TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_session ON memories(session_id);
 CREATE INDEX IF NOT EXISTS idx_archived ON memories(archived);
 """
 
 
-def _synchronized(method):
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+_DUP_BLOCK = 1024  # rows compared at a time when looking for duplicates
+
+
+def _synchronized(
+    method: Callable[Concatenate[LongTermVault, _P], _R],
+) -> Callable[Concatenate[LongTermVault, _P], _R]:
     """Decorator that serializes method calls with the instance RLock (thread-safe)."""
 
     @functools.wraps(method)
-    def wrapper(self: LongTermVault, *args, **kwargs):
+    def wrapper(self: LongTermVault, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         with self._lock:
             return method(self, *args, **kwargs)
 
@@ -83,9 +98,30 @@ class LongTermVault:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
         self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
         self._rebuild_index()
+
+    def _migrate(self) -> None:
+        """Bring a store created by an older version up to the current schema."""
+        columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(memories)")}
+        if "label" not in columns:
+            self._conn.execute("ALTER TABLE memories ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+
+    # ----- store metadata -----
+
+    @_synchronized
+    def get_meta(self, key: str) -> str | None:
+        """Read a fact about the store itself (embedding model, codebook checksum)."""
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else None
+
+    @_synchronized
+    def set_meta(self, key: str, value: str) -> None:
+        """Record a fact about the store itself."""
+        self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+        self._conn.commit()
 
     # ----- index -----
 
@@ -110,8 +146,8 @@ class LongTermVault:
         cur = self._conn.execute(
             """INSERT INTO memories
                (id, vector, strength, created_at, last_accessed_at, access_count,
-                session_id, kind, audit_text, source_ids, archived)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                session_id, kind, audit_text, source_ids, archived, label)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 memory.id,
                 _to_blob(memory.vector),
@@ -124,10 +160,11 @@ class LongTermVault:
                 memory.audit_text,
                 json.dumps(memory.source_ids),
                 int(memory.archived),
+                memory.label,
             ),
         )
         self._conn.commit()
-        memory.rowid = int(cur.lastrowid)
+        memory.rowid = int(cur.lastrowid or 0)
         if not memory.archived:
             vec = np.ascontiguousarray(memory.vector, dtype=np.float32)[None, :]
             self._index.add_with_ids(vec, np.array([memory.rowid], dtype=np.int64))
@@ -149,6 +186,7 @@ class LongTermVault:
             id=row["id"],
             rowid=row["rowid"],
             archived=bool(row["archived"]),
+            label=row["label"],
         )
 
     @_synchronized
@@ -207,7 +245,7 @@ class LongTermVault:
         return int(self._conn.execute(sql).fetchone()["c"])
 
     @_synchronized
-    def recent_sessions(self, days: int) -> list[str]:
+    def recent_sessions(self, days: float) -> list[str]:
         """List of session ids for memories created within the last ``days`` (deduplicated)."""
         cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
         rows = self._conn.execute(
@@ -229,6 +267,38 @@ class LongTermVault:
             [(float(m.strength), m.last_accessed_at, int(m.access_count), m.id) for m in memories],
         )
         self._conn.commit()
+
+    @_synchronized
+    def reinforce(self, memories: list[Memory], factor: float, max_strength: float) -> None:
+        """Strengthen and refresh memories in place (Hebbian update), capped at max_strength.
+
+        The arithmetic happens in SQL on the stored value, so it cannot undo a decay that ran
+        after these objects were read. The passed objects are updated to match.
+        """
+        stamp = now_iso()
+        for m in memories:
+            row = self._conn.execute(
+                """UPDATE memories
+                   SET strength = MIN(?, strength * ?), last_accessed_at = ?,
+                       access_count = access_count + 1
+                   WHERE id = ? RETURNING strength, access_count""",
+                (float(max_strength), float(factor), stamp, m.id),
+            ).fetchone()
+            if row:
+                m.strength, m.access_count = row["strength"], row["access_count"]
+                m.last_accessed_at = stamp
+        self._conn.commit()
+
+    @_synchronized
+    def count_access(self, memories: list[Memory]) -> None:
+        """Count an access without strengthening or refreshing the memories."""
+        self._conn.executemany(
+            "UPDATE memories SET access_count = access_count + 1 WHERE id = ?",
+            [(m.id,) for m in memories],
+        )
+        self._conn.commit()
+        for m in memories:
+            m.access_count += 1
 
     @_synchronized
     def update_vectors(self, pairs: list[tuple[str, np.ndarray]]) -> None:
@@ -276,10 +346,19 @@ class LongTermVault:
     @_synchronized
     def archive(self, memory_ids: list[str]) -> None:
         """Archive memories and remove them from the search index (audit_text is preserved)."""
+        rowids: list[int] = []
         for mid in memory_ids:
-            self._conn.execute("UPDATE memories SET archived = 1 WHERE id = ?", (mid,))
+            rowids += [
+                r["rowid"]
+                for r in self._conn.execute(
+                    "UPDATE memories SET archived = 1 WHERE id = ? AND archived = 0 "
+                    "RETURNING rowid",
+                    (mid,),
+                ).fetchall()
+            ]
         self._conn.commit()
-        self._rebuild_index()
+        if rowids:
+            self._index.remove_ids(faiss.IDSelectorBatch(np.array(rowids, dtype=np.int64)))
 
     @_synchronized
     def delete(self, memory_id: str) -> None:
@@ -291,21 +370,19 @@ class LongTermVault:
     @_synchronized
     def find_duplicate_pairs(self, threshold: float) -> list[tuple[Memory, Memory]]:
         """Find (a, b) memory pairs whose similarity exceeds the threshold (for cleanse)."""
-        mems = self.all()
+        mems = [m for m in self.all() if float(np.linalg.norm(m.vector)) > 0.0]
+        if len(mems) < 2:
+            return []
+        mat = np.stack([m.vector / np.linalg.norm(m.vector) for m in mems])
         pairs: list[tuple[Memory, Memory]] = []
-        from lkhu.core import vsa
-
-        for i, a in enumerate(mems):
-            for b in mems[i + 1 :]:
-                if vsa.cosine(a.vector, b.vector) > threshold:
-                    pairs.append((a, b))
+        for start in range(0, len(mems), _DUP_BLOCK):
+            sims = mat[start : start + _DUP_BLOCK] @ mat.T
+            for i, j in np.argwhere(sims > threshold):
+                if start + i < j:
+                    pairs.append((mems[start + i], mems[j]))
         return pairs
 
-    # ----- persist / close -----
-
-    def persist_index(self, faiss_path: str | Path) -> None:
-        """Write the FAISS index to disk (for external inspection/warm-up)."""
-        faiss.write_index(self._index, str(faiss_path))
+    # ----- close -----
 
     def close(self) -> None:
         """Close the connection."""

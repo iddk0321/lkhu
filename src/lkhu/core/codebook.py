@@ -25,7 +25,7 @@ import numpy as np
 
 from lkhu.core import vsa
 
-__all__ = ["Codebook"]
+__all__ = ["Codebook", "CodebookLostError"]
 
 _META_SUFFIX = ".meta.json"
 
@@ -38,6 +38,10 @@ def _meta_path(path: Path) -> Path:
 def _checksum(matrix: np.ndarray) -> str:
     """SHA-256 checksum of the matrix bytes (for integrity checks)."""
     return hashlib.sha256(np.ascontiguousarray(matrix, dtype=np.float32).tobytes()).hexdigest()
+
+
+class CodebookLostError(RuntimeError):
+    """The codebook of a store that already holds memories is gone and no backup fits."""
 
 
 class Codebook:
@@ -160,13 +164,84 @@ class Codebook:
             "checksum": _checksum(matrix),
             "format": 1,
         }
-        _meta_path(path).write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+        _meta_path(path).write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
 
-        for backup in backups:
-            backup = Path(backup)
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, backup)
-            shutil.copy2(_meta_path(path), _meta_path(backup))
+        self.replicate(path, backups)
+
+    @property
+    def checksum(self) -> str:
+        """Fingerprint of the key scents (identifies which store this codebook belongs to)."""
+        return _checksum(self.matrix())
+
+    def replicate(self, path: str | Path, backups: Iterable[str | Path]) -> list[Path]:
+        """Copy the saved codebook to each backup location that lacks it.
+
+        A valid backup of a *different* codebook is never overwritten, since it may be the last
+        copy another store has. This codebook goes next to it under a checksum-suffixed name.
+
+        Args:
+            path: The saved matrix ``.npy``.
+            backups: Backup locations.
+
+        Returns:
+            The backup files that now hold this codebook.
+        """
+        path = Path(path)
+        written: list[Path] = []
+        for target in map(Path, backups):
+            existing = Codebook._try_load(target)
+            if existing is not None and existing.checksum != self.checksum:
+                target = target.with_name(f"{target.stem}.{self.checksum[:8]}{target.suffix}")
+                existing = Codebook._try_load(target)
+            if existing is None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+                shutil.copy2(_meta_path(path), _meta_path(target))
+            written.append(target)
+        return written
+
+    @staticmethod
+    def _try_load(path: Path) -> Codebook | None:
+        """Load a codebook, or None if it is missing or damaged."""
+        try:
+            return Codebook.load(path)
+        except (OSError, ValueError, KeyError):
+            return None
+
+    @classmethod
+    def recover(
+        cls,
+        path: str | Path,
+        backups: Iterable[str | Path],
+        checksum: str | None = None,
+    ) -> Codebook | None:
+        """Restore a missing or damaged codebook from the first intact backup.
+
+        Args:
+            path: Where the codebook belongs. A damaged file there is kept as ``*.damaged``.
+            backups: Backup locations, in order of preference. Checksum-suffixed siblings (see
+                ``replicate``) are considered too.
+            checksum: Expected fingerprint, if the store recorded one. Backups of any other
+                codebook are then ignored.
+
+        Returns:
+            The restored codebook, or None if no backup fits.
+        """
+        path = Path(path)
+        for location in map(Path, backups):
+            siblings = sorted(location.parent.glob(f"{location.stem}.*{location.suffix}"))
+            for candidate in [location, *siblings]:
+                cb = cls._try_load(candidate)
+                if cb is None or (checksum is not None and cb.checksum != checksum):
+                    continue
+                for damaged in (path, _meta_path(path)):
+                    if damaged.exists():
+                        damaged.replace(damaged.with_name(damaged.name + ".damaged"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(candidate, path)
+                shutil.copy2(_meta_path(candidate), _meta_path(path))
+                return cb
+        return None
 
     @classmethod
     def load(cls, path: str | Path) -> Codebook:
@@ -185,7 +260,7 @@ class Codebook:
         meta_path = _meta_path(path)
         if not meta_path.exists():
             raise ValueError(f"Codebook metadata is missing: {meta_path}")
-        meta = json.loads(meta_path.read_text())
+        meta = json.loads(meta_path.read_text("utf-8"))
         matrix = np.load(path).astype(np.float32)
 
         if _checksum(matrix) != meta.get("checksum"):

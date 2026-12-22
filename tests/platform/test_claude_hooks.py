@@ -55,3 +55,12 @@ def test_uninstall_removes_only_lkhu(tmp_path) -> None:
     # other hooks are preserved
     assert "other-tool" in [h["command"] for g in hooks["Stop"] for h in g["hooks"]]
     assert "SessionStart" not in hooks
+
+
+def test_plugin_enabled(tmp_path) -> None:
+    cfg = tmp_path / "settings.json"
+    assert not claude_hooks.plugin_enabled(cfg)
+    cfg.write_text('{"enabledPlugins": {"lkhu@lkhu": true}}')
+    assert claude_hooks.plugin_enabled(cfg)
+    cfg.write_text('{"enabledPlugins": {"lkhu@lkhu": false}}')
+    assert not claude_hooks.plugin_enabled(cfg)

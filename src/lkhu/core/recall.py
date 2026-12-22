@@ -7,6 +7,7 @@ and builds a composite scent via a weighted sum. Zero LLM calls.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -15,7 +16,7 @@ import numpy as np
 from lkhu.core import vsa
 from lkhu.core.encoder import Encoder
 from lkhu.core.long_term import LongTermVault
-from lkhu.core.memory import Memory, now_iso
+from lkhu.core.memory import Memory, repeats
 
 __all__ = ["RecallEngine", "RecallResult", "recency_score"]
 
@@ -49,11 +50,20 @@ class RecallResult:
         composite: Weighted-sum composite scent of recalled memories (normalized).
         memories: Reranked top memories (descending by score).
         scores: Rerank score of each memory (same ordering as memories).
+        similarities: Raw cosine to the query of each memory (same ordering as memories).
     """
 
     composite: np.ndarray
     memories: list[Memory] = field(default_factory=list)
     scores: list[float] = field(default_factory=list)
+    similarities: list[float] = field(default_factory=list)
+
+
+@dataclass
+class _Scored:
+    memory: Memory
+    score: float
+    similarity: float
 
 
 class RecallEngine:
@@ -66,12 +76,12 @@ class RecallEngine:
         candidate_multiplier: Candidate multiplier (default 3 → K×3 candidates).
         recall_boost: Strength multiplier on recall (default 1.05).
         max_strength: Strength cap (default 1.5).
-        reinforce_sim_threshold: Only memories whose query similarity reaches this value are
-            reinforced (default 0.0 = reinforce every returned memory). A positive value
-            implements the Hebbian "fire together" rule properly: filler results that merely
-            rank top-k by being the least-bad match are returned but NOT strengthened, which
-            breaks the rich-get-richer loop that otherwise pins frequently-recalled noise at
-            the strength cap.
+        reinforce_sim_threshold: Only memories whose query similarity reaches this value count as
+            genuinely recalled (default 0.0 = every returned memory). Genuine hits get stronger
+            and fresher. Filler that merely ranked top-k as the least-bad match only has its
+            access counted, which breaks the rich-get-richer loop that would otherwise pin
+            frequently returned noise at the top.
+        min_similarity: Default floor below which candidates are dropped (0.0 = off).
     """
 
     def __init__(
@@ -98,68 +108,78 @@ class RecallEngine:
         self.reinforce_sim_threshold = reinforce_sim_threshold
         self.min_similarity = min_similarity
 
-    def recall(self, query: str, k: int = 5, reinforce: bool = True) -> RecallResult:
+    def recall(
+        self,
+        query: str | np.ndarray,
+        k: int = 5,
+        reinforce: bool = True,
+        exclude: Collection[str] = (),
+        min_similarity: float | None = None,
+    ) -> RecallResult:
         """Recall the top-k memories relevant to the query and build a composite scent.
 
         Args:
-            query: Natural language query.
+            query: Natural language, or a ready-made scent.
             k: Number of memories to return.
-            reinforce: Apply the Hebbian strength/access update to the returned memories. Set
-                ``False`` for side-effect-free reads (e.g. evaluation), so measuring recall
-                does not itself mutate strengths and make results order-dependent.
+            reinforce: Apply the Hebbian update to the returned memories. Set ``False`` for
+                reads that are not acts of remembering (evaluation, previews).
+            exclude: Memory ids to skip (already in the session's working memory).
+            min_similarity: Similarity floor for this call (default: the engine's).
 
         Returns:
             ``RecallResult``.
         """
-        q = self.encoder.encode(query)
-        candidates = self.vault.faiss_search(q, k=k * self.candidate_multiplier)
-        # Similarity floor: drop candidates that aren't actually close to the query. This trims
-        # low-relevance noise from results directly (independent of the strength lifecycle), which
-        # matters for embedders whose noise sits well below genuine matches in cosine.
-        if self.min_similarity > 0.0:
-            candidates = [(m, s) for m, s in candidates if s >= self.min_similarity]
-        if not candidates:
+        q = self.encoder.encode(query) if isinstance(query, str) else query
+        floor = self.min_similarity if min_similarity is None else min_similarity
+        top = self._select(self._rank(q, k, exclude, floor), k)
+        if not top:
             return RecallResult(composite=np.zeros(self.encoder.dim, dtype=np.float32))
+        if reinforce:
+            self._reinforce(top)
+        return RecallResult(
+            composite=vsa.bundle([s.memory.vector * s.score for s in top]),
+            memories=[s.memory for s in top],
+            scores=[s.score for s in top],
+            similarities=[s.similarity for s in top],
+        )
 
+    def _rank(self, q: np.ndarray, k: int, exclude: Collection[str], floor: float) -> list[_Scored]:
+        """Fetch candidates and order them by modulated similarity.
+
+        Similarity is the primary, query-conditional signal. Strength and recency are
+        MULTIPLICATIVE modulators, not additive bonuses, so a globally strong but off-topic
+        memory cannot outrank a clearly more similar one.
+        """
         now = datetime.now(UTC).timestamp()
-        scored: list[tuple[Memory, float, float]] = []
+        ranked: list[_Scored] = []
+        candidates = self.vault.faiss_search(q, k=k * self.candidate_multiplier + len(exclude))
         for mem, sim in candidates:
-            # Similarity is the primary, query-conditional signal. Strength and recency act as
-            # MULTIPLICATIVE modulators, not additive bonuses — so a globally-strong but
-            # off-topic memory cannot outrank a clearly more similar one (an additive strength
-            # term, being query-independent, did exactly that and hurt recall). Weak/stale
-            # memories are gently demoted; among comparably-similar items, strength breaks ties.
-            strength_norm = mem.strength / self.max_strength if self.max_strength else 0.0
+            if mem.id in exclude or (floor > 0.0 and sim < floor):
+                continue
+            strength = mem.strength / self.max_strength if self.max_strength else 0.0
             modulator = (
                 self.sim_weight
-                + self.strength_weight * strength_norm
+                + self.strength_weight * strength
                 + self.recency_weight * recency_score(mem.last_accessed_at, now=now)
             )
-            scored.append((mem, sim * modulator, sim))
+            ranked.append(_Scored(mem, sim * modulator, sim))
+        ranked.sort(key=lambda s: -s.score)
+        return ranked
 
-        scored.sort(key=lambda x: -x[1])
-        top = scored[:k]
+    @staticmethod
+    def _select(ranked: list[_Scored], k: int) -> list[_Scored]:
+        """Take the top k, not spending a slot on something a better match already says."""
+        top: list[_Scored] = []
+        for s in ranked:
+            if len(top) == k:
+                break
+            if not any(repeats(s.memory, t.memory) for t in top):
+                top.append(s)
+        return top
 
-        # Hebbian strength update — only genuine hits (sim ≥ threshold) are reinforced, so
-        # low-relevance filler that merely survived the top-k cut does not accrue strength.
-        if reinforce:
-            stamp = now_iso()
-            reinforced: list[Memory] = []
-            for mem, _, sim in top:
-                mem.access_count += 1
-                mem.last_accessed_at = stamp
-                if sim >= self.reinforce_sim_threshold:
-                    mem.strength = min(self.max_strength, mem.strength * self.recall_boost)
-                reinforced.append(mem)
-            self.vault.batch_update(reinforced)
-
-        # Composite scent = Σ (scent × score)
-        composite = vsa.bundle(
-            [mem.vector * score for mem, score, _ in top],
-            normalized=True,
-        )
-        return RecallResult(
-            composite=composite,
-            memories=[m for m, _, _ in top],
-            scores=[s for _, s, _ in top],
-        )
+    def _reinforce(self, top: list[_Scored]) -> None:
+        """Hebbian update: every result is counted, only genuine hits grow stronger and fresher."""
+        genuine = [s.memory for s in top if s.similarity >= self.reinforce_sim_threshold]
+        filler = [s.memory for s in top if s.similarity < self.reinforce_sim_threshold]
+        self.vault.reinforce(genuine, self.recall_boost, self.max_strength)
+        self.vault.count_access(filler)

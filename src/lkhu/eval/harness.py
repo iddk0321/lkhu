@@ -16,9 +16,10 @@ from lkhu.config.loader import load_config
 from lkhu.core.codebook import Codebook
 from lkhu.core.encoder import Embedder
 from lkhu.core.engine import LkhuEngine
+from lkhu.core.memory import Memory
+from lkhu.core.noise import clean_prompt, worth_saving
 from lkhu.eval import corpus
 from lkhu.platform.paths import LkhuPaths
-from lkhu.server.hooks import _clean_prompt, _skip_save
 
 __all__ = ["Scorecard", "run_eval", "build_engine"]
 
@@ -68,7 +69,9 @@ _SOFT_TEXTS = {it.text for it in corpus.SOFT_NOISE}
 def _load_corpus(engine: LkhuEngine) -> None:
     """Insert every gold SIGNAL + SOFT_NOISE item (bypassing dedup so all are present)."""
     for item in [*corpus.SIGNAL, *corpus.SOFT_NOISE]:
-        engine._store(item.text, kind="turn", session_id="eval", strength=1.0)
+        engine.vault.insert(
+            Memory.make(engine.encoder.encode(item.text), audit_text=item.text, session_id="eval")
+        )
 
 
 def _warmup(engine: LkhuEngine, rounds: int, decay: float) -> None:
@@ -114,8 +117,7 @@ def _recall_metrics(engine: LkhuEngine, k: int) -> dict[str, float]:
 
 def _would_save(text: str) -> bool:
     """Mirror the hook's real decision: clean (strip system blocks) then apply the save gate."""
-    cleaned = _clean_prompt(text)
-    return bool(cleaned) and not _skip_save(cleaned)
+    return worth_saving(clean_prompt(text))
 
 
 def _filter_metrics() -> dict[str, float]:

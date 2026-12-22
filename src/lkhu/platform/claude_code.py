@@ -19,7 +19,7 @@ __all__ = ["claude_cli", "is_available", "register", "unregister", "is_registere
 SERVER_NAME = "lkhu"
 
 # Runner injectable in tests (default subprocess.run)
-Runner = Callable[..., subprocess.CompletedProcess]
+Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def claude_cli() -> str | None:
@@ -32,8 +32,8 @@ def is_available() -> bool:
     return claude_cli() is not None
 
 
-def _run(runner: Runner, *args: str) -> subprocess.CompletedProcess:
-    cli = claude_cli()
+def _run(runner: Runner, *args: str) -> subprocess.CompletedProcess[str]:
+    cli = claude_cli() or "claude"
     return runner([cli, *args], capture_output=True, text=True)
 
 

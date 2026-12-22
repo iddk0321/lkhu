@@ -43,3 +43,21 @@ def test_scheduler_actually_fires() -> None:
     finally:
         sched.shutdown()
     assert fired["ok"]
+
+
+def test_weekday_zero_is_sunday() -> None:
+    """crontab says 0 = Sunday, APScheduler says 0 = Monday."""
+    from datetime import datetime
+
+    from lkhu.platform.scheduler import _cron_trigger
+
+    for expr in ("30 3 * * 0", "30 3 * * 7"):
+        trigger = _cron_trigger(expr)
+        fire = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
+        assert fire.strftime("%A %H:%M") == "Sunday 03:30"
+
+
+def test_weekday_ranges() -> None:
+    from lkhu.platform.scheduler import _cron_trigger
+
+    assert "day_of_week='mon,tue,wed,thu,fri'" in str(_cron_trigger("0 9 * * 1-5"))

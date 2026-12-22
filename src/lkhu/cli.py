@@ -1,17 +1,24 @@
 """lkhu CLI entry point (Typer-based). See design doc §9.
 
-Commands: init / serve / status / recall / doctor / export / import / backup / uninstall / reset.
+Everything that touches memories goes through the daemon, which owns the store. The two commands
+that must have the store to themselves (``reembed``, ``reset``) stop the daemon first.
 Heavy dependencies (faiss, etc.) are lazily imported inside each command.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, NoReturn
+
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from lkhu import __version__
+
+if TYPE_CHECKING:
+    from lkhu.server.client import LkhuClient
 
 app = typer.Typer(
     name="lkhu",
@@ -43,95 +50,82 @@ def main(
     """lkhu command-line interface."""
 
 
-def _open_engine():
-    """Open the production engine (Ollama embedder). If no codebook, show help and exit."""
-    from lkhu.core.engine import LkhuEngine
-    from lkhu.platform.ollama import OllamaEmbedder
-
-    try:
-        return LkhuEngine.open(embedder=OllamaEmbedder())
-    except FileNotFoundError as e:
-        console.print(f"[red]✗[/red] {e}")
-        raise typer.Exit(code=1) from e
+def _fail(message: object) -> NoReturn:
+    """Print an error and exit with code 1."""
+    console.print(f"[red]✗[/red] {escape(str(message))}")
+    raise typer.Exit(code=1)
 
 
-@app.command()
-def init() -> None:
-    """Create directories, generate codebook (triple backup), register Claude Code config."""
-    from lkhu.core.engine import initialize
-    from lkhu.platform.ollama import OllamaEmbedder
+def _connect(timeout: float = 30.0) -> LkhuClient:
+    """Connect to the daemon, launching it if needed. Exits with an explanation if it can't run."""
+    from lkhu.server.client import LkhuClient, ensure_daemon_running
 
-    console.print("🧠 [bold]Starting lkhu initialization...[/bold]")
-    info = initialize()
-    emb = OllamaEmbedder()
-    ollama_ok = emb.is_available()
-
-    console.print(f"  Data directory: {info['data_dir']}")
-    if info["codebook_created"]:
-        console.print("  [green]✓[/green] codebook generated + triple backup")
-    else:
-        console.print("  [yellow]•[/yellow] codebook already exists, preserved (not regenerated)")
-    console.print(
-        "  [green]✓[/green] Claude Code config registered"
-        if info["mcp_registered"]
-        else "  [yellow]•[/yellow] Claude config registration skipped"
-    )
-    if ollama_ok:
-        console.print("  [green]✓[/green] Ollama + snowflake-arctic-embed2 available")
-    else:
-        console.print(
-            "  [yellow]![/yellow] Ollama not detected — install from https://ollama.com then "
-            "run 'ollama pull snowflake-arctic-embed2'."
-        )
-    console.print(Panel.fit("✅ Done! Please restart Claude Code.", border_style="green"))
+    if not ensure_daemon_running():
+        _fail("The memory daemon did not start. Run 'lkhu doctor' to see why.")
+    return LkhuClient(timeout=timeout)
 
 
+def _require_daemon_stopped() -> None:
+    from lkhu.server.client import stop_daemon
+
+    if not stop_daemon():
+        _fail("The running daemon did not stop. Close Claude Code or end 'lkhu daemon' first.")
+
+
+@app.command(name="init", hidden=True)
 @app.command()
 def install(
     skip_model: bool = typer.Option(
         False, "--skip-model", help="Don't auto-pull the embedding model"
     ),
 ) -> None:
-    """Set up lkhu: codebook + Claude Desktop MCP + the local embedding model.
+    """Set up lkhu: codebook + Claude Desktop MCP + the local embedding model (alias: init).
 
     Pulls the embedding model via Ollama if it's missing (a one-time ~1.2 GB download), so the
     install finishes end to end. Claude Code itself is added separately as a plugin (shown below).
     """
+    from lkhu.core.codebook import CodebookLostError
     from lkhu.platform import setup
-    from lkhu.platform.ollama import DEFAULT_MODEL, OllamaEmbedder, ollama_available
+    from lkhu.platform.ollama import configured_embedder, ollama_available
 
     console.print("[bold]Starting lkhu installation...[/bold]")
-    result = setup.install()
+    try:
+        result = setup.install()
+    except (CodebookLostError, ValueError) as e:
+        _fail(e)
     console.print(f"  Data directory: {result['data_dir']}")
-    console.print(
-        "  [green]✓[/green] codebook "
-        + ("generated (triple backup)" if result["codebook_created"] else "preserved")
-    )
+    if result["codebook_created"]:
+        codebook_state = "generated (triple backup)"
+    elif result["codebook_restored"]:
+        codebook_state = "restored from backup"
+    else:
+        codebook_state = "preserved"
+    console.print(f"  [green]✓[/green] codebook {codebook_state}")
     console.print("  [green]✓[/green] Claude Desktop MCP registered")
 
     # Bootstrap the local embedding model so the user doesn't hit a "model missing" wall later.
-    emb = OllamaEmbedder()
+    emb = configured_embedder()
     if not ollama_available():
         console.print(
             "  [yellow]![/yellow] Ollama not detected — install it from https://ollama.com, "
-            f"then re-run 'lkhu install' (or 'ollama pull {DEFAULT_MODEL}')"
+            f"then re-run 'lkhu install' (or 'ollama pull {emb.model}')"
         )
     elif emb.has_model():
-        console.print(f"  [green]✓[/green] Ollama + {DEFAULT_MODEL} available")
+        console.print(f"  [green]✓[/green] Ollama + {emb.model} available")
     elif skip_model:
         console.print(
-            f"  [yellow]![/yellow] {DEFAULT_MODEL} not pulled (--skip-model) — "
-            f"run 'ollama pull {DEFAULT_MODEL}' before first use"
+            f"  [yellow]![/yellow] {emb.model} not pulled (--skip-model) — "
+            f"run 'ollama pull {emb.model}' before first use"
         )
     else:
         try:
-            with console.status(f"  Pulling {DEFAULT_MODEL} (~1.2 GB, one time)…", spinner="dots"):
+            with console.status(f"  Pulling {emb.model} (~1.2 GB, one time)…", spinner="dots"):
                 emb.ensure_model()
-            console.print(f"  [green]✓[/green] {DEFAULT_MODEL} pulled")
+            console.print(f"  [green]✓[/green] {emb.model} pulled")
         except Exception as e:  # noqa: BLE001
             console.print(
-                f"  [yellow]![/yellow] Could not pull {DEFAULT_MODEL} ({e}). "
-                f"Run 'ollama pull {DEFAULT_MODEL}' manually."
+                f"  [yellow]![/yellow] Could not pull {emb.model} ({e}). "
+                f"Run 'ollama pull {emb.model}' manually."
             )
 
     console.print(
@@ -157,11 +151,7 @@ def serve() -> None:
 @app.command()
 def status() -> None:
     """Show system status and statistics."""
-    engine = _open_engine()
-    try:
-        s = engine.status()
-    finally:
-        engine.close()
+    s = _connect().status()
 
     table = Table(title="lkhu status", show_header=False)
     table.add_row("Total memories", str(s["total_memories"]))
@@ -180,12 +170,8 @@ def remember(
     kind: str = typer.Option("fact", help="Memory kind (fact/decision, etc.)"),
 ) -> None:
     """Store a memory explicitly (directly from the CLI)."""
-    engine = _open_engine()
-    try:
-        mem = engine.remember(content, kind=kind)
-    finally:
-        engine.close()
-    console.print(f"[green]✓[/green] Stored (id={mem.id[:8]}…): {content}")
+    mem = _connect().remember(content, kind=kind)
+    console.print(f"[green]✓[/green] Stored (id={mem['id'][:8]}…): {escape(content)}")
 
 
 @app.command()
@@ -194,13 +180,13 @@ def forget(
     confirm: bool = typer.Option(False, "--confirm", help="Confirm archiving."),
 ) -> None:
     """Archive memories matching the query (audit is preserved)."""
-    engine = _open_engine()
-    try:
-        res = engine.forget(query, confirm=confirm)
-    finally:
-        engine.close()
-    if not confirm:
-        console.print("[yellow]•[/yellow] Add --confirm to actually archive.")
+    res = _connect().forget(query, confirm=confirm)
+    for match in res["matches"]:
+        console.print(f"  • [dim]{match['similarity']}[/dim] {escape(match['text'])}")
+    if not res["matches"]:
+        console.print("[yellow]•[/yellow] No memory matches closely enough.")
+    elif not confirm:
+        console.print("[yellow]•[/yellow] Add --confirm to archive these.")
     else:
         console.print(f"[green]✓[/green] Archived {res['archived']} memories.")
 
@@ -208,23 +194,20 @@ def forget(
 @app.command()
 def recall(query: str, k: int = typer.Option(5, help="Number of memories to retrieve")) -> None:
     """Search memories directly from the CLI (for debugging)."""
-    engine = _open_engine()
-    try:
-        result = engine.recall(query, k=k)
-    finally:
-        engine.close()
-    body = result["text"] or "[dim](no relevant memories)[/dim]"
+    result = _connect().recall(query, k=k)
+    body = escape(result["text"]) or "[dim](no relevant memories)[/dim]"
     console.print(Panel(body, title=f"recall (tier {result['tier']})"))
     for src in result["sources"]:
-        console.print(f"  • [dim]{src['strength']}[/dim] {src['audit_text']}")
+        console.print(f"  • [dim]{src['strength']}[/dim] {escape(src['audit_text'])}")
 
 
 @app.command()
 def doctor() -> None:
-    """Diagnose the environment: Ollama / Codebook / MCP (Desktop·Code) / hooks / daemon."""
-    from lkhu.core.codebook import Codebook
+    """Diagnose the environment: Ollama / store / MCP / hooks / daemon."""
+    from lkhu.core.codebook import CodebookLostError
+    from lkhu.core.engine import LkhuEngine, ModelMismatchError
     from lkhu.platform import claude_code, claude_hooks, mcp_config
-    from lkhu.platform.ollama import OllamaEmbedder
+    from lkhu.platform.ollama import configured_embedder
     from lkhu.platform.paths import LkhuPaths
     from lkhu.server.client import LkhuClient
 
@@ -232,37 +215,63 @@ def doctor() -> None:
     table = Table(title="lkhu doctor")
     table.add_column("Item")
     table.add_column("Status")
+    advice: list[str] = []
 
     def mark(ok: bool, yes: str = "OK", no: str = "missing") -> str:
         return f"[green]{yes}[/green]" if ok else f"[red]{no}[/red]"
 
-    emb = OllamaEmbedder()
-    table.add_row("Ollama server", mark(emb.is_available()))
+    emb = configured_embedder()
+    ollama_ok = emb.is_available()
+    table.add_row(f"Ollama ({emb.model})", mark(ollama_ok))
+    if not ollama_ok:
+        advice.append(f"Start Ollama and run 'ollama pull {emb.model}'.")
 
-    if Codebook.is_initialized(paths.codebook_path):
-        try:
-            Codebook.load(paths.codebook_path)
-            table.add_row("Codebook integrity", mark(True))
-        except ValueError:
-            table.add_row("Codebook integrity", "[red]corrupted[/red]")
+    daemon_ok = LkhuClient().health()
+    if daemon_ok and not LkhuClient().is_current():
+        advice.append(
+            "The running daemon is from an older lkhu and has no stop command. End the "
+            "'lkhu daemon' process (or restart the computer) once."
+        )
+    if daemon_ok:
+        table.add_row("Store", mark(True))  # the daemon verified it when it opened it
     else:
-        table.add_row("Codebook", "[yellow]uninitialized (run lkhu install)[/yellow]")
+        try:
+            LkhuEngine.open(emb).close()
+            table.add_row("Store", mark(True))
+        except FileNotFoundError:
+            table.add_row("Store", "[yellow]uninitialized (run lkhu install)[/yellow]")
+        except ModelMismatchError as e:
+            table.add_row("Store", "[red]made with another embedding model[/red]")
+            advice.append(str(e))
+        except CodebookLostError as e:
+            table.add_row("Store", "[red]codebook lost[/red]")
+            advice.append(str(e))
+        except ValueError as e:
+            table.add_row("Store", "[red]unusable[/red]")
+            advice.append(str(e))
+    table.add_row("Daemon", mark(True, "running") if daemon_ok else "stopped (starts on demand)")
 
+    plugin = claude_hooks.plugin_enabled()
+    hooks = claude_hooks.hooks_installed()
+    table.add_row("Claude Code plugin", mark(plugin, "enabled", "not enabled"))
+    if not plugin:
+        # Without the plugin, a manual registration of both parts does the same job.
+        table.add_row("  Auto-memory hooks", mark(hooks, "installed", "not installed"))
+        table.add_row(
+            "  Claude Code MCP", mark(claude_code.is_registered(), "registered", "unregistered")
+        )
+    if plugin and hooks:
+        advice.append(
+            "Hooks are installed twice (plugin and settings.json), so every prompt is processed "
+            "twice. Run 'lkhu uninstall-hooks'."
+        )
     table.add_row(
         "Claude Desktop MCP", mark(mcp_config.is_registered(), "registered", "unregistered")
     )
-    if claude_code.is_available():
-        table.add_row(
-            "Claude Code MCP", mark(claude_code.is_registered(), "registered", "unregistered")
-        )
-    else:
-        table.add_row("Claude Code MCP", "[yellow]claude CLI not found[/yellow]")
-    table.add_row(
-        "Auto-memory hooks", mark(claude_hooks.hooks_installed(), "installed", "not installed")
-    )
-    table.add_row("Daemon", mark(LkhuClient().health(), "running", "stopped"))
     table.add_row("Data directory", str(paths.data_dir))
     console.print(table)
+    for line in advice:
+        console.print(f"[yellow]![/yellow] {escape(line)}")
 
 
 @app.command()
@@ -270,12 +279,8 @@ def export(
     out: str = typer.Option("lkhu_export.jsonl", help="Output file path"),
 ) -> None:
     """Export audit data as JSONL."""
-    engine = _open_engine()
-    try:
-        count = engine.export(out)
-    finally:
-        engine.close()
-    console.print(f"[green]✓[/green] Exported {count} records to {out}.")
+    res = _connect(timeout=300).export(out)
+    console.print(f"[green]✓[/green] Exported {res['exported']} records to {out}.")
 
 
 @app.command(name="import")
@@ -284,41 +289,24 @@ def import_(file: str) -> None:
     import json
     from pathlib import Path
 
-    engine = _open_engine()
-    count = 0
-    try:
-        for line in Path(file).read_text("utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            rec = json.loads(line)
-            text = rec.get("audit_text", "")
-            if text:
-                engine.observe(text, session_id=rec.get("session_id", ""))
-                count += 1
-    finally:
-        engine.close()
+    lines = Path(file).read_text("utf-8").splitlines()
+    records = [json.loads(line) for line in lines if line.strip()]
+    count = _connect(timeout=300).import_records(records)
     console.print(f"[green]✓[/green] Imported {count} memories.")
 
 
 @app.command()
 def backup() -> None:
-    """Copy the codebook and database to the backup directory."""
-    import shutil
-    from datetime import UTC, datetime
-
+    """Take a snapshot of the store now (the daemon also takes one every day)."""
+    from lkhu.core.backup import BackupManager
     from lkhu.platform.paths import LkhuPaths
 
     paths = LkhuPaths()
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    dest = paths.backups_dir / "daily" / stamp
-    dest.mkdir(parents=True, exist_ok=True)
-    copied = []
-    for src in (paths.codebook_path, paths.db_path):
-        if src.exists():
-            shutil.copy2(src, dest / src.name)
-            copied.append(src.name)
-    console.print(f"[green]✓[/green] Backup complete: {dest} ({', '.join(copied) or 'no targets'})")
+    if not paths.codebook_path.exists():
+        _fail("Nothing to back up yet. Run 'lkhu install' first.")
+    # Named "manual" so that the daily rotation never removes it.
+    dest = BackupManager(paths).snapshot("manual")
+    console.print(f"[green]✓[/green] Backup complete: {dest}")
 
 
 @app.command()
@@ -329,7 +317,10 @@ def uninstall() -> None:
     """
     from lkhu.platform import setup
 
-    result = setup.uninstall()
+    try:
+        result = setup.uninstall()
+    except ValueError as e:
+        _fail(e)
     console.print("[green]✓[/green] Removed lkhu integration (data and codebook preserved).")
     console.print(f"  Desktop MCP: {'removed' if result['desktop_mcp'] else 'none'}")
     console.print(
@@ -341,7 +332,7 @@ def uninstall() -> None:
 def reset(
     confirm: bool = typer.Option(False, "--confirm", help="Confirm deletion of all data."),
 ) -> None:
-    """Delete all data (dangerous, requires --confirm)."""
+    """Delete all memories (dangerous, requires --confirm). Snapshots in backups/ are kept."""
     from lkhu.platform.paths import LkhuPaths
 
     if not confirm:
@@ -350,27 +341,22 @@ def reset(
         )
         raise typer.Exit(code=1)
 
-    paths = LkhuPaths()
-    targets = [
-        paths.codebook_path,
-        paths.codebook_backup_path,
-        paths.db_path,
-        paths.faiss_path,
-        paths.short_term_path,
-        paths.audit_dir,
-    ]
-    for t in targets:
-        if t.is_dir():
-            import shutil
+    import shutil
 
-            shutil.rmtree(t, ignore_errors=True)
-        elif t.exists():
-            t.unlink()
-        # Also remove codebook meta
-        meta = t.with_name(t.name + ".meta.json")
-        if meta.exists():
-            meta.unlink()
-    console.print("[green]✓[/green] All data deleted.")
+    _require_daemon_stopped()
+    paths = LkhuPaths()
+    for target in (paths.db_path, paths.short_term_path, paths.lifecycle_state_path):
+        target.unlink(missing_ok=True)
+    for path in (paths.codebook_path, paths.codebook_backup_path):
+        path.unlink(missing_ok=True)
+        path.with_name(path.name + ".meta.json").unlink(missing_ok=True)
+    for directory in (paths.audit_dir, paths.logs_dir):
+        shutil.rmtree(directory, ignore_errors=True)
+    console.print("[green]✓[/green] All memories deleted.")
+    console.print(
+        f"  [dim]Snapshots in {paths.backups_dir} still hold old memories. "
+        "Delete that folder too if you want them gone.[/dim]"
+    )
 
 
 @app.command()
@@ -380,11 +366,9 @@ def dashboard(
     """Open the web dashboard (visualizes stored memories, strength, and lifecycle)."""
     import webbrowser
 
-    from lkhu.server.client import daemon_url, ensure_daemon_running
+    from lkhu.server.client import daemon_url
 
-    if not ensure_daemon_running():
-        console.print("[red]✗[/red] Failed to start the daemon. Check with 'lkhu doctor'.")
-        raise typer.Exit(code=1)
+    _connect()
     url = daemon_url() + "/"
     console.print(f"[green]✓[/green] Dashboard: [bold]{url}[/bold]  (stays up without Ctrl+C)")
     if not no_open:
@@ -413,21 +397,21 @@ def eval_(
     """
     import json as _json
 
+    from lkhu.core.encoder import Embedder, HashingEmbedder
     from lkhu.eval import run_eval
 
+    embedder: Embedder
     if offline:
-        from lkhu.core.encoder import HashingEmbedder
-
         embedder = HashingEmbedder(dim=1024)
     else:
-        from lkhu.platform.ollama import OllamaEmbedder
+        from lkhu.platform.ollama import OllamaEmbedder, configured_embedder
 
         if model:
             probe = OllamaEmbedder(model=model, dim=1)
             embedder = OllamaEmbedder(model=model, dim=probe.detect_dim())
             console.print(f"[dim]model={model} dim={embedder.dim}[/dim]")
         else:
-            embedder = OllamaEmbedder()
+            embedder = configured_embedder()
 
     console.print("[dim]Running eval over the gold corpus (isolated data dir)…[/dim]")
     card = run_eval(embedder, k=k, offline=offline)
@@ -482,26 +466,35 @@ def eval_(
 def reembed(
     yes: bool = typer.Option(False, "--yes", help="Proceed without the confirmation prompt"),
 ) -> None:
-    """Rebuild all memory vectors with the current embedding model (after switching models).
+    """Rebuild all memory vectors with the configured embedding model (after switching models).
 
     Vectors saved with a different model live in a different space, so recall breaks until they
-    are re-encoded. This preserves your memories' text, strength, and metadata — only the scent
-    vectors change. Stop the daemon first (it holds the same store): `lkhu` has no stop command,
-    so quit the process running `lkhu daemon`/Claude Code, or it will be re-encoded under it.
+    are re-encoded. This preserves your memories' text, strength, and metadata. The daemon is
+    stopped first and starts again by itself the next time it is needed.
     """
-    engine = _open_engine()
+    from lkhu.core.codebook import CodebookLostError
+    from lkhu.core.engine import LkhuEngine
+    from lkhu.platform.ollama import configured_embedder
+
+    embedder = configured_embedder()
+    if not yes:
+        console.print(
+            f"[yellow]•[/yellow] This re-encodes every memory with '{embedder.model}'. "
+            "Re-run with --yes to proceed."
+        )
+        return
+    if not embedder.is_available():
+        _fail(f"Can't embed with '{embedder.model}'. Run 'ollama pull {embedder.model}' first.")
+    _require_daemon_stopped()
     try:
-        n = engine.vault.count(include_archived=True)
-        if not yes:
-            console.print(
-                f"[yellow]•[/yellow] This will re-encode {n} memories with the current model. "
-                "Re-run with --yes to proceed."
-            )
-            return
+        engine = LkhuEngine.open(embedder, allow_model_change=True)
+    except (FileNotFoundError, CodebookLostError, ValueError) as e:
+        _fail(e)
+    try:
         count = engine.reembed()
-        console.print(f"[green]✓[/green] Re-embedded {count} memories with the current model.")
     finally:
         engine.close()
+    console.print(f"[green]✓[/green] Re-embedded {count} memories with '{embedder.model}'.")
 
 
 @app.command()
@@ -510,6 +503,13 @@ def daemon() -> None:
     from lkhu.server.daemon import run_daemon
 
     run_daemon()
+
+
+@app.command()
+def stop() -> None:
+    """Stop the memory daemon (it starts again by itself when needed)."""
+    _require_daemon_stopped()
+    console.print("[green]✓[/green] Daemon stopped.")
 
 
 @app.command()

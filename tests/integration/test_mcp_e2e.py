@@ -6,7 +6,6 @@ Verifies all layers with HashingEmbedder, without a real Claude/Ollama.
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 
@@ -20,10 +19,7 @@ from lkhu.server.tools import TOOL_NAMES, build_server
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("LKHU_DATA", str(tmp_path / "data"))
-    cfg = tmp_path / "claude.json"
-    info = initialize(base=None, mcp_config_path=cfg)
-    assert info["codebook_created"]
-    assert json.loads(cfg.read_text())["mcpServers"]["lkhu"]["command"] == "lkhu"
+    assert initialize()["codebook_created"]
     eng = LkhuEngine.open(embedder=HashingEmbedder(dim=1024))
     yield eng
     eng.close()
@@ -39,7 +35,7 @@ def test_engine_open_requires_codebook(tmp_path, monkeypatch) -> None:
 def tool_server(tmp_path, monkeypatch):
     """MCP server wired to a daemon + client (exclusive data ownership)."""
     monkeypatch.setenv("LKHU_DATA", str(tmp_path / "data2"))
-    initialize(base=None, mcp_config_path=tmp_path / "claude2.json")
+    initialize()
     engine = LkhuEngine.open(embedder=HashingEmbedder(dim=1024))
     server = DaemonServer(engine, host="127.0.0.1", port=0)
     server.start_background()
@@ -102,7 +98,7 @@ def test_export_writes_jsonl(engine, tmp_path) -> None:
 def test_daily_and_weekly_cycle(engine) -> None:
     for i in range(4):
         engine.observe(f"session turn {i} content", session_id="day")
-    daily = engine.run_daily()
+    daily = engine.lifecycle.run_daily()
     assert daily["consolidated"] == 1  # 4 turns → 1 summary
-    weekly = engine.run_weekly()
+    weekly = engine.lifecycle.run_weekly()
     assert "merged" in weekly and "archived_weak" in weekly

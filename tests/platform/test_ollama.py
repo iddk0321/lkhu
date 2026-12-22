@@ -41,3 +41,14 @@ def test_semantic_similarity(embedder: OllamaEmbedder) -> None:
     b = vsa.normalize(embedder.embed("A cat is a lovely animal"))
     c = vsa.normalize(embedder.embed("I changed the car engine oil"))
     assert vsa.cosine(a, b) > vsa.cosine(a, c)
+
+
+def test_configured_embedder_follows_the_config(tmp_path) -> None:
+    from lkhu.platform.ollama import configured_embedder
+    from lkhu.platform.paths import LkhuPaths
+
+    path = LkhuPaths(base=tmp_path).config_path
+    path.parent.mkdir(parents=True)
+    path.write_text("encoder:\n  model: bge-m3\n")
+    emb = configured_embedder(base=tmp_path)
+    assert (emb.model, emb.dim) == ("bge-m3", 1024)

@@ -12,7 +12,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-__all__ = ["settings_path", "install_hooks", "uninstall_hooks", "hooks_installed", "default_prefix"]
+from lkhu.platform.json_config import read_json, write_json
+
+__all__ = [
+    "settings_path",
+    "install_hooks",
+    "uninstall_hooks",
+    "hooks_installed",
+    "plugin_enabled",
+    "default_prefix",
+]
 
 # Marker identifying lkhu hooks (used for idempotent update/removal)
 _MARKER = "lkhu hook"
@@ -36,20 +45,6 @@ def settings_path() -> Path:
 def default_prefix() -> str:
     """The lkhu invocation prefix the hooks run (uses the current interpreter, PATH-independent)."""
     return f'"{sys.executable}" -m lkhu'
-
-
-def _load(path: Path) -> dict[str, Any]:
-    if path.exists():
-        try:
-            return json.loads(path.read_text("utf-8"))
-        except json.JSONDecodeError:
-            return {}
-    return {}
-
-
-def _save(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _strip_lkhu(hooks: dict[str, Any]) -> None:
@@ -87,7 +82,7 @@ def install_hooks(
     """
     path = Path(config_path) if config_path else settings_path()
     prefix = prefix or default_prefix()
-    data = _load(path)
+    data = read_json(path)
     hooks = data.setdefault("hooks", {})
     _strip_lkhu(hooks)  # Idempotent: remove existing lkhu entries then add anew
 
@@ -102,7 +97,7 @@ def install_hooks(
             group["matcher"] = matcher
         hooks.setdefault(event, []).append(group)
 
-    _save(path, data)
+    write_json(path, data)
     return path
 
 
@@ -113,18 +108,32 @@ def uninstall_hooks(config_path: str | Path | None = None) -> bool:
         True if it saved after attempting removal.
     """
     path = Path(config_path) if config_path else settings_path()
-    data = _load(path)
+    data = read_json(path)
     if "hooks" not in data:
         return False
     _strip_lkhu(data["hooks"])
     if not data["hooks"]:
         del data["hooks"]
-    _save(path, data)
+    write_json(path, data)
     return True
 
 
 def hooks_installed(config_path: str | Path | None = None) -> bool:
     """Whether the lkhu hooks are installed."""
     path = Path(config_path) if config_path else settings_path()
-    text = json.dumps(_load(path))
-    return _MARKER in text
+    try:
+        return _MARKER in json.dumps(read_json(path).get("hooks", {}))
+    except ValueError:
+        return False
+
+
+def plugin_enabled(config_path: str | Path | None = None) -> bool:
+    """Whether the lkhu Claude Code plugin (which brings hooks and MCP) is enabled."""
+    path = Path(config_path) if config_path else settings_path()
+    try:
+        plugins = read_json(path).get("enabledPlugins", {})
+    except ValueError:
+        return False
+    return isinstance(plugins, dict) and any(
+        name.split("@")[0] == "lkhu" and bool(on) for name, on in plugins.items()
+    )

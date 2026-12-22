@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from lkhu.core.memory import now_iso
 
@@ -32,7 +33,7 @@ class AuditLog:
         day = date_part[8:10]  # DD
         return self.audit_dir / year_month / f"{day}.jsonl"
 
-    def append(self, record: dict) -> None:
+    def append(self, record: dict[str, Any]) -> None:
         """Append a single record as JSONL.
 
         If ``created_at`` is missing, fill it with the current time.
@@ -44,7 +45,7 @@ class AuditLog:
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def read_all(self) -> Iterator[dict]:
+    def read_all(self) -> Iterator[dict[str, Any]]:
         """Iterate over all records in chronological (file/line) order."""
         if not self.audit_dir.exists():
             return
@@ -55,7 +56,7 @@ class AuditLog:
                     if line:
                         yield json.loads(line)
 
-    def by_session(self, session_id: str) -> list[dict]:
+    def by_session(self, session_id: str) -> list[dict[str, Any]]:
         """Collect only the records for a given session (supports recall_session in the design)."""
         return [r for r in self.read_all() if r.get("session_id") == session_id]
 

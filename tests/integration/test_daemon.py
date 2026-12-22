@@ -13,7 +13,7 @@ from lkhu.server.daemon import DaemonServer
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LKHU_DATA", str(tmp_path / "data"))
-    initialize(base=None, mcp_config_path=tmp_path / "claude.json")
+    initialize()
     engine = LkhuEngine.open(embedder=HashingEmbedder(dim=1024))
     server = DaemonServer(engine, host="127.0.0.1", port=0)  # port 0 → OS assigns a free port
     server.start_background()
@@ -105,3 +105,44 @@ def test_dashboard_html_served(client) -> None:
         assert resp.headers["Content-Type"].startswith("text/html")
     assert "lkhu Memory Dashboard" in html
     assert "/api/memories" in html  # JS polls the endpoint
+
+
+# ── who may talk to the daemon ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "headers", [{"Origin": "https://evil.example"}, {"Host": "evil.example:37700"}]
+)
+def test_requests_from_web_pages_are_refused(client, tmp_path, headers) -> None:
+    import json
+    import urllib.error
+    import urllib.request
+
+    target = tmp_path / "stolen.jsonl"
+    req = urllib.request.Request(
+        client.base_url + "/export",
+        data=json.dumps({"out_path": str(target)}).encode(),
+        headers=headers,
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req)
+    assert err.value.code == 403
+    err.value.close()
+    assert not target.exists()
+
+
+def test_shutdown_request_stops_the_daemon(client) -> None:
+    import time
+
+    client.shutdown()
+    deadline = time.time() + 5
+    while client.health() and time.time() < deadline:
+        time.sleep(0.05)
+    assert not client.health()
+
+
+def test_a_daemon_from_another_version_is_not_current(client, monkeypatch) -> None:
+    assert client.is_current()
+    monkeypatch.setattr("lkhu.server.client.API_VERSION", 999)
+    assert client.health() and not client.is_current()
