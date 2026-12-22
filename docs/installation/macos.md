@@ -157,11 +157,10 @@ Everything is local, under `~/Library/Application Support/lkhu/`:
 | `codebook.npy` | The key-scent dictionary — never regenerated |
 | `codebook.backup.npy` | Second codebook copy |
 | `memories.db` | SQLite — memory metadata, strengths, audit text |
-| `vectors.faiss` | FAISS vector index |
 | `short_term.npy` | Short-term memory accumulator |
 | `audit/` | Append-only natural-language shadow log (JSONL, split by month) |
 | `backups/` | `daily/`, `weekly/`, `monthly/` snapshots |
-| `logs/`, `stats.json` | Daemon logs and stats |
+| `logs/` | Daemon log |
 | `config.yaml` | Optional config overrides |
 
 The third codebook backup lives at `~/Documents/lkhu_codebook.backup.npy`, deliberately outside the app folder.

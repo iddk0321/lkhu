@@ -23,7 +23,7 @@ The daemon auto-starts when any client needs it, so you rarely run `lkhu daemon`
 
 The `lkhu` command is a Typer app. Running `lkhu` with no arguments prints help.
 
-The memory commands (`remember`, `recall`, `forget`, `status`, `export`, `import`) open the SQLite/FAISS store directly rather than calling the daemon, so avoid running them while a daemon is actively writing (see the single-owner note under [Python (embedded)](#python-embedded)).
+Every command that touches memories goes through the daemon, launching it if needed. `reembed` and `reset` need the store to themselves, so they stop it first.
 
 **Global options**
 
@@ -39,7 +39,7 @@ The memory commands (`remember`, `recall`, `forget`, `status`, `export`, `import
 lkhu install
 ```
 
-The recommended entry point. Creates data directories, generates the codebook (with triple backup) if missing, and registers the **Claude Desktop** MCP server. Does not touch Claude Code — it prints the plugin commands instead (`claude plugin marketplace add iddk0321/lkhu`, then `claude plugin install lkhu@lkhu`). Also checks that Ollama and `snowflake-arctic-embed2` are available. Idempotent: an existing codebook is never regenerated.
+Sets everything up. Creates data directories, generates the codebook (with triple backup) if the store never had one, restores it from a backup if it is missing or damaged, registers the **Claude Desktop** MCP server, and pulls the embedding model if it is missing (`--skip-model` to skip). Does not touch Claude Code — it prints the plugin commands instead (`claude plugin marketplace add iddk0321/lkhu`, then `claude plugin install lkhu@lkhu`). Idempotent: an existing codebook is never regenerated.
 
 #### `lkhu init`
 
@@ -47,7 +47,7 @@ The recommended entry point. Creates data directories, generates the codebook (w
 lkhu init
 ```
 
-Older setup path, superseded by `install`. Creates directories, generates the codebook (triple backup) if missing, registers the lkhu MCP server in the Claude **Desktop** config file (`claude_desktop_config.json` — despite the success message naming Claude Code), and checks Ollama. Prints "Please restart Claude Code."
+The same command under its original name.
 
 #### `lkhu doctor`
 
@@ -55,7 +55,7 @@ Older setup path, superseded by `install`. Creates directories, generates the co
 lkhu doctor
 ```
 
-Diagnoses your setup: Ollama server, codebook integrity, Claude Desktop MCP registration, Claude Code MCP registration, auto-memory hooks, daemon status, and the data directory path.
+Diagnoses your setup: Ollama and the configured model, the store (codebook intact, scents made with the configured model), daemon, Claude Code plugin (or, without it, hooks and MCP registered by hand), Claude Desktop MCP, and the data directory path. Problems come with a line saying how to fix them.
 
 #### `lkhu uninstall`
 
@@ -71,7 +71,7 @@ Removes the Claude Desktop MCP registration and cleans up legacy Claude Code int
 lkhu reset --confirm
 ```
 
-Deletes **all** data: codebook, codebook backup, database, FAISS index, short-term scent, audit logs, and sidecar `*.meta.json` files. Without `--confirm` it does nothing and exits with code 1.
+Stops the daemon and deletes all memories: database, codebook and its in-dir backup, short-term scent, audit logs, and logs. The snapshots in `backups/` are kept and still contain old memories. Without `--confirm` it does nothing and exits with code 1.
 
 | Option | Default | Description |
 |---|---|---|
@@ -89,7 +89,7 @@ Store a memory explicitly from the CLI. Explicit memories start at strength 1.3 
 
 | Option | Default | Description |
 |---|---|---|
-| `--kind` | `fact` | Accepted, but currently ignored — the engine always stores explicit memories with kind `explicit`. |
+| `--kind` | `fact` | What it is: `fact`, `decision`, `preference`, … Kept as a label and shown in front of the memory (`[decision] …`). |
 
 #### `lkhu recall`
 
@@ -109,7 +109,7 @@ Search memories from the CLI (handy for debugging). Prints the recalled text, th
 lkhu forget "query" --confirm
 ```
 
-Archive memories matching the query. Archived memories leave the search index but their audit text is preserved. Without `--confirm` nothing is archived; it only prints a hint ("Add --confirm to actually archive.").
+Archive memories matching the query. Only real matches qualify (similarity ≥ `recall.forget_min_similarity`, default 0.45). Archived memories leave the search index but their audit text is preserved. Without `--confirm` it only lists what would be archived.
 
 | Option | Default | Description |
 |---|---|---|
@@ -143,7 +143,7 @@ Export the audit data (the natural-language shadow log) as JSONL.
 lkhu import FILE
 ```
 
-Import an audit JSONL exported from another machine. Each record's `audit_text` is re-observed under its original `session_id` — vectors are re-encoded locally with your codebook.
+Import an audit JSONL exported from another machine. Vectors are re-encoded locally with your codebook; id, kind, label, session, and creation time are kept. Memories you already have are skipped.
 
 #### `lkhu backup`
 
@@ -151,7 +151,7 @@ Import an audit JSONL exported from another machine. Each record's `audit_text` 
 lkhu backup
 ```
 
-Copies `codebook.npy` and `memories.db` to `<data_dir>/backups/daily/<UTC timestamp>/`. See [storage.md](storage.md) for what lives where.
+Takes a snapshot into `<data_dir>/backups/manual/<UTC timestamp>/`, next to the automatic ones. See [storage.md](storage.md) for what lives where.
 
 #### `lkhu reembed`
 
@@ -159,7 +159,7 @@ Copies `codebook.npy` and `memories.db` to `<data_dir>/backups/daily/<UTC timest
 lkhu reembed --yes
 ```
 
-Re-encode **all** memory vectors with the current embedding model. Vectors saved with a different model live in a different space, so recall breaks until they are re-encoded — run this after switching `encoder.model`. The text, strength, and metadata are preserved; only the scent vectors change. The codebook is not regenerated (it depends only on the 1024 dimension, not the model). Stop any running daemon/Claude Code first, since they hold the same store. Without `--yes` it only prints how many memories *would* be re-encoded and exits without changing anything.
+Rebuild **all** memory vectors with the model named by `encoder.model`. Vectors saved with a different model live in a different space, so lkhu refuses to open the store until this has run. The text, strength, and metadata are preserved; only the scent vectors change. The codebook is not regenerated (it depends only on the 1024 dimension, not the model). Stops the daemon first. Without `--yes` it explains what it would do and exits without changing anything.
 
 | Option | Default | Description |
 |---|---|---|
@@ -174,6 +174,14 @@ lkhu daemon
 ```
 
 Runs the resident memory daemon — the single process that owns the engine (SQLite + FAISS) and serves the HTTP API. Exits quietly if a daemon is already healthy. Normally auto-launched by clients; you only run it manually for debugging.
+
+#### `lkhu stop`
+
+```bash
+lkhu stop
+```
+
+Stops the daemon. It starts again by itself when something needs it.
 
 #### `lkhu dashboard`
 
@@ -246,20 +254,20 @@ Removes lkhu's Claude Code hooks. Other hooks and all data are preserved.
 
 | Tool | Signature | Returns |
 |---|---|---|
-| `recall` | `recall(query: str, k: int = 5) -> dict` | `{text, tier, llm_used, sources}` |
+| `recall` | `recall(query: str, k: int = 5, full: bool = False) -> dict` | `{text, tier, llm_used, sources}` |
 | `remember` | `remember(content: str, kind: str = "fact") -> dict` | `{"id": "<id>", "stored": true}` |
-| `forget` | `forget(query: str, confirm: bool = False) -> dict` | `{archived, confirmed, ids?}` |
+| `forget` | `forget(query: str, confirm: bool = False) -> dict` | `{archived, confirmed, ids, matches}` |
 | `recall_session` | `recall_session(session_id: str) -> str` | Joined audit text for the session |
 | `status` | `status() -> dict` | System statistics (see below) |
 | `export` | `export(out_path: str) -> dict` | `{"exported": <count>, "path": <out_path>}` |
 
-**`recall`** searches the top-K relevant memories and decodes the synthesized scent into language. Each entry in `sources` is `{id, audit_text, strength}`; `tier` tells you which [decoder tier](architecture.md) produced the text and `llm_used` is almost always `false`.
+**`recall`** searches the top-K relevant memories and decodes them into one short line each. `sources` is `{id, strength}` per memory; pass `full=true` to add the complete `audit_text` when a line is not enough. `tier` tells you which [decoder tier](architecture.md) produced the text and `llm_used` is almost always `false`.
 
-**`remember`** stores the content at strength 1.3. The `kind` argument is accepted but currently ignored — explicit memories are always stored with kind `explicit`.
+**`remember`** stores the content at strength 1.3. `kind` says what it is (`fact`, `decision`, `preference`, …) and is shown in front of the memory.
 
-**`forget`** archives matches; the audit text is preserved. With `confirm=false` it returns `{"archived": 0, "confirmed": false}` and changes nothing.
+**`forget`** archives matches; the audit text is preserved. With `confirm=false` it only returns the `matches` (`{id, text, similarity}`) and changes nothing.
 
-**`status`** returns `{total_memories, archived, kinds, strength_avg, strength_max, codebook_keys, dim, decoder, short_term_norm}`.
+**`status`** returns `{total_memories, archived, kinds, strength_avg, strength_max, codebook_keys, dim, embedding_model, decoder, short_term_norm, active_sessions}`.
 
 ## Daemon HTTP API
 
@@ -289,14 +297,18 @@ All POST routes take a JSON body.
 | Route | Body (defaults) | Returns |
 |---|---|---|
 | `POST /recall` | `{query, k: 5}` | `{text, tier, llm_used, sources}` |
+| `POST /associate` | `{prompt, session_id: "", k: 3}` | Same shape. Skips weak matches and what the session already holds |
+| `POST /wake` | `{session_id: "", n: 6}` | `{text, sources}` |
 | `POST /remember` | `{content, kind: "fact", session_id: ""}` | `{"id": "<id>"}` |
 | `POST /observe` | `{content, session_id: "", strength: null}` | `{"id": "<id>"}` |
-| `POST /recent` | `{n: 10}` | `{"memories": [{id, audit_text, strength, kind, created_at}, ...]}` |
-| `POST /forget` | `{query, confirm: false}` | `{archived, confirmed, ids?}` |
+| `POST /recent` | `{n: 10}` | `{"memories": [{id, audit_text, strength, kind, label, created_at, ...}, ...]}` |
+| `POST /forget` | `{query, confirm: false}` | `{archived, confirmed, ids, matches}` |
 | `POST /recall_session` | `{session_id}` | `{"text": "<joined audit text>"}` |
 | `POST /export` | `{out_path}` | `{"exported": <count>, "path": <out_path>}` |
+| `POST /import` | `{records}` | `{"imported": <count>}` |
+| `POST /shutdown` | `{}` | `{"ok": true}`, then the daemon exits |
 
-`remember` stores an explicit memory (kind `explicit`, strength 1.3 — the `kind` field is accepted but currently ignored); `observe` stores a conversation turn at the default turn strength (1.0) — it's what the hooks use. Fields without a listed default are required.
+`remember` stores an explicit memory (kind `explicit`, strength 1.3, labelled with `kind`); `observe` stores a conversation turn at the default turn strength (1.0) — it's what the hooks use. Fields without a listed default are required.
 
 Example:
 
@@ -325,10 +337,10 @@ You can use the engine directly as a library — useful for scripts and tests. N
 
 ```python
 from lkhu.core.engine import LkhuEngine, initialize
-from lkhu.platform.ollama import OllamaEmbedder
+from lkhu.platform.ollama import configured_embedder
 
-initialize(register_mcp=False)                 # once, the first time (skips Claude config edits)
-engine = LkhuEngine.open(embedder=OllamaEmbedder())
+initialize()  # once, the first time
+engine = LkhuEngine.open(embedder=configured_embedder())
 engine.remember("Primary language is Python", kind="fact")
 print(engine.recall("which language?", k=3)["text"])
 engine.close()

@@ -162,11 +162,11 @@ lkhu follows the XDG Base Directory spec via `platformdirs`:
 | Config | `~/.config/lkhu/config.yaml` |
 | Third codebook backup | `~/Documents/lkhu_codebook.backup.npy` |
 
-Inside the data directory you'll find `codebook.npy`, `codebook.backup.npy`, `memories.db` (SQLite), `vectors.faiss`, `short_term.npy`, `audit/` (the natural-language shadow log), `backups/`, `logs/`, and `stats.json`.
+Inside the data directory you'll find `codebook.npy`, `codebook.backup.npy`, `memories.db` (SQLite), `short_term.npy`, `audit/` (the natural-language shadow log), `backups/`, `logs/`.
 
 Two overrides, in priority order: the `LKHU_DATA` environment variable wins, otherwise `XDG_DATA_HOME` is respected if you've set it. Full details in [Storage layout](../storage.md).
 
-**A note on scheduling:** lkhu's maintenance jobs (daily decay + consolidation at 03:00, weekly cleanse Sunday 03:30 — both **UTC**) run inside the lkhu daemon via an embedded APScheduler. There's no cron entry or systemd timer to set up for lkhu itself; the daemon auto-starts on first use.
+**A note on scheduling:** lkhu's maintenance jobs (daily decay + consolidation at 03:00, weekly cleanse Sunday 03:30; local time) run inside the lkhu daemon via an embedded APScheduler. There's no cron entry or systemd timer to set up for lkhu itself; the daemon auto-starts on first use.
 
 ## Troubleshooting
 

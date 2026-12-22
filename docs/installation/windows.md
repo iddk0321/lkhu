@@ -159,11 +159,10 @@ explorer $env:LOCALAPPDATA\lkhu
 | `codebook.npy` | The key-vector dictionary. Sacred — never regenerate. |
 | `codebook.backup.npy` | Second codebook copy |
 | `memories.db` | SQLite — memory metadata + vectors (source of truth) |
-| `vectors.faiss` | FAISS index for fast similarity search |
 | `short_term.npy` | Short-term accumulated scent |
 | `audit\` | Natural-language shadow log (JSONL, split by month) — for your eyes, never the search target |
 | `backups\` | `daily\`, `weekly\`, `monthly\` snapshots |
-| `logs\`, `stats.json` | Logs and stats |
+| `logs\` | Daemon log |
 
 The third codebook backup lives outside the data directory, at `Documents\lkhu_codebook.backup.npy`, so it survives even if `%LOCALAPPDATA%\lkhu` is deleted.
 

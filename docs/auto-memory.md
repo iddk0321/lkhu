@@ -23,19 +23,20 @@ Restart Claude Code, then verify with:
 lkhu doctor    # checks Ollama, codebook, MCP, hooks, and the daemon
 ```
 
-The plugin registers three hooks (each runs `lkhu hook <event>` — SessionStart with a 60-second timeout, UserPromptSubmit and Stop with 30 seconds) plus the MCP server. That's it — from your next session, Claude starts with memory.
+The plugin registers three hooks (each runs `lkhu hook <event>` — with a 15-second timeout) plus the MCP server. That's it — from your next session, Claude starts with memory.
 
 ## What happens, hook by hook
 
 | Claude Code event | When it fires | What lkhu does | LLM calls |
 |---|---|---|---|
-| **SessionStart** | startup, `/clear`, compact | Injects your **top 8 memories** (ranked by strength and recency) as context — Claude knows the past from message one | 0 |
-| **UserPromptSubmit** | every prompt you send | Recalls the **5 most relevant memories** for your prompt and injects them; saves the prompt itself if it's non-trivial | 0 |
+| **SessionStart** | startup, `/clear`, compact | Injects up to **6 memories** as context: half are your strongest, half are what the last few days were about — Claude knows the past from message one | 0 |
+| **UserPromptSubmit** | every prompt you send | Injects up to **3 memories** the prompt brings to mind, if there are any, and saves the prompt. Trivial prompts do neither | 0 |
 | **Stop** | Claude finishes responding | Saves the **prose gist** of the last assistant message (up to 280 chars, code stripped) at **strength 0.6** | 0 |
 
 A few details worth knowing:
 
-- **Injected context is compact.** Memories arrive as a markdown bullet list under a header like `## Related memories (lkhu)`, with each line truncated to 200 characters. No walls of text.
+- **Injected context is compact.** Memories arrive as a markdown bullet list under a header like `## Related memories (lkhu)`, with one line of at most 150 characters per memory. No walls of text.
+- **Nothing is said twice.** Each session has a working memory of what is already in the conversation. Those memories are not injected again until the context is cleared or compacted. Weak matches (similarity below 0.30) are not injected at all.
 - **Recalling is reinforcing.** The UserPromptSubmit recall runs the full recall pipeline, including the gated Hebbian boost (×1.05 strength on candidates that clear the similarity threshold) — so the memories you actually use get stronger just by you working normally.
 - **Saving is deduplicating.** Auto-capture fires on every turn, so the same line gets observed repeatedly. Before inserting a new memory, lkhu compares its scent against the nearest stored one: if a turn from the **same session** is near-identical (cosine ≥ 0.95), it lightly reinforces that existing memory (×1.02) and records the repeat in the audit shadow instead of writing a duplicate row. This keeps the store from filling with copies of one sentence, and it's language-agnostic — it compares vectors, not strings.
 - **Stop saves are deliberately weak.** Assistant gists go in at strength 0.6 (explicit `remember` calls get 1.3). If a gist is never recalled again, daily decay (×0.99) quietly forgets it. Forgetting is the cleanup mechanism — no summarization pass needed.
@@ -68,7 +69,7 @@ Both halves of that gate are deliberately **language-agnostic** — there is no 
 "deploy 🚀🚀🚀"        → kept
 ```
 
-Skipped prompts are still **recalled against** — asking "tests?" will surface related memories — they just aren't saved as memories themselves.
+Skipped prompts are not recalled against either: "ok" brings nothing to mind.
 
 ## How `<private>` works
 
@@ -107,7 +108,7 @@ Claude Code ──hook(stdin JSON)──> lkhu hook <event> ──HTTP──> lk
 
 - **Auto-start:** the first hook (or MCP) call launches the daemon if it isn't running. No service to manage.
 - **Port:** `37700 + (your uid % 100)` by default, so multiple users on one machine don't collide. Override with `LKHU_DAEMON_PORT`.
-- **Lifecycle jobs run here too:** daily decay + consolidation (03:00 UTC) and the weekly cleanse (Sunday 03:30 UTC) run on an embedded scheduler inside the daemon — no OS cron or launchd.
+- **Lifecycle jobs run here too:** daily decay, consolidation, and snapshot (03:00 local time) and the weekly cleanse (Sunday 03:30) run on an embedded scheduler inside the daemon — no OS cron or launchd.
 - **Dashboard:** `lkhu dashboard` opens a live view of your memories, served by the same daemon.
 
 See [Architecture](architecture.md) for the full picture and [Storage layout](storage.md) for where the data lives on disk.
@@ -123,14 +124,14 @@ Either way, **your memories are preserved** — disabling the hooks stops new au
 
 ```bash
 lkhu uninstall          # also removes the Claude Desktop MCP entry (data and codebook kept)
-lkhu reset --confirm    # nuclear option: deletes ALL data including the codebook
+lkhu reset --confirm    # nuclear option: deletes all memories (snapshots in backups/ are kept)
 ```
 
 ## FAQ-sized answers
 
 **Does this send my conversations anywhere?** No. Embedding runs on your local Ollama; storage is local SQLite + FAISS. No API key, no cloud, no per-token cost. The auto-memory pipeline makes 0 LLM calls.
 
-**Will hooks slow down my prompts?** Each hook is a local HTTP round-trip with a hard timeout (60s for SessionStart, 30s for UserPromptSubmit and Stop) and fail-open behavior. SessionStart makes no embedding call at all (it ranks stored memories by strength and recency); UserPromptSubmit costs one local `snowflake-arctic-embed2` embedding for the recall query, plus one more if the prompt is non-trivial and gets saved; Stop costs one embedding for the gist.
+**Will hooks slow down my prompts?** Each hook is a local HTTP round-trip with a hard timeout (15s) and fail-open behavior. SessionStart makes no embedding call at all (it ranks stored scents); UserPromptSubmit costs one local `snowflake-arctic-embed2` embedding for the recall query, plus one more if the prompt is non-trivial and gets saved; Stop costs one embedding for the gist.
 
 **What exactly gets stored?** The cleaned text is embedded into a 1024-dim scent vector (the real memory), and the text itself is kept as `audit_text` — a natural-language shadow used only for showing memories back to you, never as the search target. See [Storage layout](storage.md).
 

@@ -14,31 +14,36 @@ import numpy as np
 dim = 1024
 rng = np.random.default_rng(42)
 
+
 def normalize(v):
     return v / np.linalg.norm(v)
 
-def bind(a, b):        # circular convolution, via FFT
+
+def bind(a, b):  # circular convolution, via FFT
     return np.fft.irfft(np.fft.rfft(a) * np.fft.rfft(b), n=dim)
+
 
 def unbind(bound, key):  # circular correlation = conjugate multiply
     return np.fft.irfft(np.fft.rfft(bound) * np.conj(np.fft.rfft(key)), n=dim)
 
-def unitary(rng, dim):   # a "key" vector: magnitude 1 at every frequency
+
+def unitary(rng, dim):  # a "key" vector: magnitude 1 at every frequency
     phase = rng.uniform(-np.pi, np.pi, size=dim // 2 + 1)
     spectrum = np.exp(1j * phase)
-    spectrum[0] = 1.0    # DC component must be real
-    spectrum[-1] = 1.0   # Nyquist too (even dim)
+    spectrum[0] = 1.0  # DC component must be real
+    spectrum[-1] = 1.0  # Nyquist too (even dim)
     return normalize(np.fft.irfft(spectrum, n=dim))
 
-key   = unitary(rng, dim)
+
+key = unitary(rng, dim)
 value = normalize(rng.standard_normal(dim))
 
-box = bind(key, value)            # lock the value with the key
-got = unbind(box, key)            # open it again
+box = bind(key, value)  # lock the value with the key
+got = unbind(box, key)  # open it again
 
-print(np.dot(normalize(got), value))   # ≈ 1.0  — perfect recovery
-print(np.dot(normalize(box), key))     # ≈ -0.01 — the box reveals nothing
-print(np.dot(normalize(box), value))   # ≈ 0.04  — about the key or the value
+print(np.dot(normalize(got), value))  # ≈ 1.0  — perfect recovery
+print(np.dot(normalize(box), key))  # ≈ -0.01 — the box reveals nothing
+print(np.dot(normalize(box), value))  # ≈ 0.04  — about the key or the value
 ```
 
 A value goes in, looks like random noise from the outside, and comes back out *exactly* when you hold the key. That's the whole game. The rest of this page explains why it works, and how lkhu builds memories on top of it.
@@ -54,7 +59,7 @@ Why 1024 dimensions? Because high-dimensional space is *roomy*. Two randomly cho
 ```python
 a = normalize(rng.standard_normal(1024))
 b = normalize(rng.standard_normal(1024))
-np.dot(a, b)   # ≈ -0.06 — essentially orthogonal
+np.dot(a, b)  # ≈ -0.06 — essentially orthogonal
 ```
 
 This near-orthogonality is the foundation everything else rests on. It means every random vector is effectively a **unique signal**: similarity with anything unrelated hovers around zero, so any similarity you *do* measure is meaningful.
@@ -98,8 +103,8 @@ Bundle is just elementwise addition followed by normalization. The magic is that
 dog, cat, car = (normalize(rng.standard_normal(dim)) for _ in range(3))
 zoo = normalize(dog + cat)
 
-np.dot(zoo, dog)   # ≈ 0.70 — dog is in there
-np.dot(zoo, car)   # ≈ 0.01 — car is not
+np.dot(zoo, dog)  # ≈ 0.70 — dog is in there
+np.dot(zoo, car)  # ≈ 0.01 — car is not
 ```
 
 Each member's similarity drops as you add more (roughly `1/√n` for n members), but against a near-zero noise floor, "present" and "absent" stay easy to tell apart for quite a few members. This is why lkhu caps structural key-value pairs at 7 per memory — beyond that, the bottle gets crowded.
@@ -176,14 +181,14 @@ from lkhu.core.codebook import Codebook
 from lkhu.core.encoder import Encoder, HashingEmbedder, extract_kv
 from lkhu.core import vsa
 
-cb  = Codebook.generate(["K_FILE", "K_LANGUAGE"], dim=1024, seed=7)
+cb = Codebook.generate(["K_FILE", "K_LANGUAGE"], dim=1024, seed=7)
 enc = Encoder(HashingEmbedder(1024), cb, auto_discovery=False)
 
 text = "Set up pytest fixtures in tests/conftest.py for the Python encoder"
 extract_kv(text)
 # [('K_FILE', 'tests/conftest.py'), ('K_LANGUAGE', 'Python')]
 
-scent = enc.encode(text)   # one unit vector: 0.6·semantic + 0.4·structure
+scent = enc.encode(text)  # one unit vector: 0.6·semantic + 0.4·structure
 ```
 
 Now probe the *composite* scent with a key, and compare the result against a small vocabulary:
@@ -192,10 +197,10 @@ Now probe the *composite* scent with a key, and compare the result against a sma
 emb = HashingEmbedder(1024)
 probe = vsa.unbind(scent, cb["K_LANGUAGE"])
 
-vsa.cosine(probe, emb.embed("Python"))       # ≈ 0.38  ← winner
-vsa.cosine(probe, emb.embed("Rust"))         # ≈ 0.05
-vsa.cosine(probe, emb.embed("JavaScript"))   # ≈ 0.04
-vsa.cosine(probe, emb.embed("Go"))           # ≈ 0.01
+vsa.cosine(probe, emb.embed("Python"))  # ≈ 0.38  ← winner
+vsa.cosine(probe, emb.embed("Rust"))  # ≈ 0.05
+vsa.cosine(probe, emb.embed("JavaScript"))  # ≈ 0.04
+vsa.cosine(probe, emb.embed("Go"))  # ≈ 0.01
 ```
 
 Notice the recovered value isn't at cosine 1.0 anymore — the structure part only carries weight 0.4, it shares a bundle with the `K_FILE` pair, and the semantic part adds its own noise. But that's fine: every wrong answer sits near zero, so **the right answer wins by an order of magnitude**. You don't need exact recovery, just a clear nearest neighbor. Plate called this step **clean-up memory**: snap a noisy vector to the closest known item.
@@ -205,7 +210,7 @@ Probing with the other key works the same way:
 ```python
 probe = vsa.unbind(scent, cb["K_FILE"])
 vsa.cosine(probe, emb.embed("tests/conftest.py"))  # ≈ 0.39  ← winner
-vsa.cosine(probe, emb.embed("Python"))             # ≈ -0.04
+vsa.cosine(probe, emb.embed("Python"))  # ≈ -0.04
 ```
 
 Because snowflake-arctic-embed2 is multilingual, the semantic side needs no per-language handling. For example (Korean shown purely as a multilingual illustration), embedding "인코더를 파이썬으로 작성했다" lands near "wrote the encoder in Python" in the same vector space — no keyword lists, no translation step.
@@ -215,7 +220,7 @@ Because snowflake-arctic-embed2 is multilingual, the semantic side needs no per-
 This is exactly what the 3-tier decoder does at recall time. After FAISS finds the top memories and they're fused into one composite scent, the decoder tries the cheapest path first:
 
 1. **Tier 1 — audit excerpt:** if the matched memories have short `audit_text` shadows (under 150 chars), just quote them. Zero math, zero LLM. (~70% of decodes.)
-2. **Tier 2 — unbind probe:** unbind the composite with each of the high-value codebook keys (`K_TOPIC`, `K_DECISION`, `K_LANGUAGE`, `K_FILE`, ...), snap each result to the nearest known vocabulary item, and accept matches at cosine ≥ 0.7. If at least 2 keys match, emit something like `LANGUAGE=Python, FILE=tests/conftest.py`. Still zero LLM. (~25%.)
+2. **Tier 2 — unbind probe:** unbind the composite with the codebook keys the encoder binds (`K_FILE`, `K_LANGUAGE`) and snap each result to the nearest known vocabulary item. Structure is only 0.4 of a scent, so a fact that is there reads back at cosine 0.55 at best, while one that is not lands near 0. The match threshold is therefore 0.25. If at least 2 keys match, emit something like `LANGUAGE=Python, FILE=tests/conftest.py` above a one-line excerpt of each memory. Still zero LLM.
 3. **Tier 3 — LLM fallback:** only when both fail, ask an LLM — capped at 80 tokens, and under 5% of decodes in practice. (If no LLM is wired in at all, lkhu degrades to a plain audit excerpt instead — still zero LLM calls.)
 
 That's the punchline of the whole architecture: because structure is *recoverable from the vectors themselves*, lkhu almost never has to pay an LLM to turn memories back into words. See [architecture.md](architecture.md) for the full pipeline.
