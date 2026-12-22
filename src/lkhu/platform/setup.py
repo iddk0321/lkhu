@@ -46,7 +46,7 @@ def install(base: str | Path | None = None, register_desktop: bool = True) -> di
     """
     from lkhu.core.engine import initialize
 
-    info = initialize(base=base, register_mcp=False)  # codebook/directories only
+    info = initialize(base=base)
     command, args = portable_command()
 
     desktop_path = None
@@ -56,6 +56,7 @@ def install(base: str | Path | None = None, register_desktop: bool = True) -> di
     return {
         "data_dir": info["data_dir"],
         "codebook_created": info["codebook_created"],
+        "codebook_restored": info["codebook_restored"],
         "desktop_mcp": desktop_path,
         "command": f"{command} {' '.join(args)}",
     }

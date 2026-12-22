@@ -31,6 +31,8 @@ class LkhuPaths:
 
     def __init__(self, base: str | Path | None = None, app_name: str = APP_NAME):
         self.app_name = app_name
+        self._isolated = base is not None  # explicit roots share nothing with the user's setup
+        self._relocated = base is not None or bool(os.environ.get("LKHU_DATA"))
         if base is not None:
             self._data_dir = Path(base)
         elif os.environ.get("LKHU_DATA"):
@@ -42,12 +44,14 @@ class LkhuPaths:
 
     @property
     def data_dir(self) -> Path:
-        """Root of all runtime artifacts (codebook/db/faiss/audit/backups/logs)."""
+        """Root of all runtime artifacts (codebook/db/audit/backups/logs)."""
         return self._data_dir
 
     @property
     def config_dir(self) -> Path:
-        """Configuration file directory (OS convention)."""
+        """Configuration file directory (OS convention, or inside an explicit ``base``)."""
+        if self._isolated:
+            return self.data_dir / "config"
         return Path(platformdirs.user_config_dir(self.app_name, appauthor=False))
 
     @property
@@ -68,23 +72,25 @@ class LkhuPaths:
         return self.data_dir / "codebook.backup.npy"
 
     @property
-    def documents_backup_path(self) -> Path:
-        """Tertiary codebook backup (user's Documents)."""
+    def codebook_tertiary_backup_path(self) -> Path:
+        """Tertiary codebook backup.
+
+        Lives in the user's Documents, outside the data directory. A relocated data root
+        (``base`` or ``LKHU_DATA``) keeps it in its own ``backups/`` instead, so that a second
+        store or a test run never touches the main store's backup.
+        """
+        if self._relocated:
+            return self.backups_dir / "lkhu_codebook.backup.npy"
         return Path.home() / "Documents" / "lkhu_codebook.backup.npy"
 
     def codebook_backup_targets(self) -> list[Path]:
         """Secondary/tertiary backup paths passed to ``Codebook.save(backups=...)``."""
-        return [self.codebook_backup_path, self.documents_backup_path]
+        return [self.codebook_backup_path, self.codebook_tertiary_backup_path]
 
     @property
     def db_path(self) -> Path:
         """SQLite meta/audit database."""
         return self.data_dir / "memories.db"
-
-    @property
-    def faiss_path(self) -> Path:
-        """FAISS vector index."""
-        return self.data_dir / "vectors.faiss"
 
     @property
     def short_term_path(self) -> Path:
@@ -103,13 +109,8 @@ class LkhuPaths:
 
     @property
     def logs_dir(self) -> Path:
-        """Server/consolidation/cleanse logs."""
+        """Daemon log (requests that failed, lifecycle runs)."""
         return self.data_dir / "logs"
-
-    @property
-    def stats_path(self) -> Path:
-        """Statistics snapshot."""
-        return self.data_dir / "stats.json"
 
     @property
     def lifecycle_state_path(self) -> Path:

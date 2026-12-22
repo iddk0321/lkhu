@@ -34,22 +34,32 @@ def test_runtime_artifacts_under_data_dir(tmp_path) -> None:
         paths.codebook_path,
         paths.codebook_backup_path,
         paths.db_path,
-        paths.faiss_path,
         paths.short_term_path,
         paths.audit_dir,
         paths.backups_dir,
         paths.logs_dir,
-        paths.stats_path,
     ]:
         assert Path(p).is_relative_to(paths.data_dir)
 
 
-def test_codebook_backup_targets_includes_documents(tmp_path) -> None:
-    paths = LkhuPaths(base=tmp_path)
-    targets = paths.codebook_backup_targets()
-    # Local backup + Documents backup (secondary/tertiary of the triple backup)
-    assert paths.codebook_backup_path in targets
-    assert any("Documents" in str(t) for t in targets)
+def test_tertiary_codebook_backup_is_in_documents_for_the_main_store(monkeypatch) -> None:
+    monkeypatch.delenv("LKHU_DATA", raising=False)
+    targets = LkhuPaths().codebook_backup_targets()
+    assert len(targets) == 2  # plus the original: three copies
+    assert targets[1].parent == Path.home() / "Documents"
+
+
+def test_relocated_store_never_touches_documents(monkeypatch, tmp_path) -> None:
+    """A test run or a second store must not overwrite the main store's backup."""
+    monkeypatch.setenv("LKHU_DATA", str(tmp_path / "env"))
+    for paths in (LkhuPaths(), LkhuPaths(base=tmp_path / "base")):
+        targets = paths.codebook_backup_targets()
+        assert len(set(targets)) == 2
+        assert all(t.is_relative_to(paths.data_dir) for t in targets)
+
+
+def test_explicit_base_ignores_the_users_config(tmp_path) -> None:
+    assert LkhuPaths(base=tmp_path).config_path.is_relative_to(tmp_path)
 
 
 def test_ensure_creates_directories(tmp_path) -> None:

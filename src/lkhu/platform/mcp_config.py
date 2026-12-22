@@ -7,9 +7,11 @@ across 3 OSes. OS-specific path differences are handled only in this platform la
 
 from __future__ import annotations
 
-import json
+import os
 import sys
 from pathlib import Path
+
+from lkhu.platform.json_config import read_json, write_json
 
 __all__ = ["claude_config_path", "register", "unregister", "is_registered"]
 
@@ -22,8 +24,6 @@ def claude_config_path() -> Path:
     Can be overridden via the ``LKHU_CLAUDE_CONFIG`` environment variable
     (for testing/portability).
     """
-    import os
-
     override = os.environ.get("LKHU_CLAUDE_CONFIG")
     if override:
         return Path(override)
@@ -31,26 +31,10 @@ def claude_config_path() -> Path:
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
     if sys.platform.startswith("win"):
-        import os
-
         base = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
         return base / "Claude" / "claude_desktop_config.json"
     # Linux and others
     return home / ".config" / "Claude" / "claude_desktop_config.json"
-
-
-def _load(path: Path) -> dict:
-    if path.exists():
-        try:
-            return json.loads(path.read_text("utf-8"))
-        except json.JSONDecodeError:
-            return {}
-    return {}
-
-
-def _save(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def register(
@@ -67,12 +51,15 @@ def register(
 
     Returns:
         Path to the modified settings file.
+
+    Raises:
+        ValueError: The existing file is not valid JSON (it is left untouched).
     """
     path = Path(config_path) if config_path else claude_config_path()
-    data = _load(path)
+    data = read_json(path)
     servers = data.setdefault("mcpServers", {})
     servers[SERVER_NAME] = {"command": command, "args": args if args is not None else ["serve"]}
-    _save(path, data)
+    write_json(path, data)
     return path
 
 
@@ -83,11 +70,11 @@ def unregister(config_path: str | Path | None = None) -> bool:
         True if removed, False if it was not present.
     """
     path = Path(config_path) if config_path else claude_config_path()
-    data = _load(path)
+    data = read_json(path)
     servers = data.get("mcpServers", {})
     if SERVER_NAME in servers:
         del servers[SERVER_NAME]
-        _save(path, data)
+        write_json(path, data)
         return True
     return False
 
@@ -95,4 +82,7 @@ def unregister(config_path: str | Path | None = None) -> bool:
 def is_registered(config_path: str | Path | None = None) -> bool:
     """Whether lkhu is registered in the Claude settings."""
     path = Path(config_path) if config_path else claude_config_path()
-    return SERVER_NAME in _load(path).get("mcpServers", {})
+    try:
+        return SERVER_NAME in read_json(path).get("mcpServers", {})
+    except ValueError:
+        return False

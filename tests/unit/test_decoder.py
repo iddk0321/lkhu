@@ -64,7 +64,9 @@ def test_tier2_key_probe() -> None:
     v_proj = vsa.normalize(emb.embed("lkhu"))
     composite = vsa.bundle([vsa.bind(cb["K_LANGUAGE"], v_py), vsa.bind(cb["K_PROJECT"], v_proj)])
 
-    dec = Decoder(codebook=cb, embedder=emb, tier2_threshold=0.5)
+    dec = Decoder(
+        codebook=cb, embedder=emb, tier2_threshold=0.5, top_keys=["K_LANGUAGE", "K_PROJECT"]
+    )
     vocab = AuditVocab(emb)
     for term in ["Python", "lkhu", "car", "kimchi"]:
         vocab.add(term)

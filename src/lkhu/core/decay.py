@@ -35,17 +35,22 @@ class DecayEngine:
         self.daily_rate = daily_rate
         self.short_daily = short_daily
 
-    def run_daily(self) -> dict[str, float | int]:
-        """Apply one day's worth of decay.
+    def run_daily(self, days: float = 1.0) -> dict[str, float | int]:
+        """Apply decay for the time that actually passed.
+
+        Args:
+            days: Elapsed days. Forgetting follows the calendar, not the number of times this job
+                ran, so a machine that slept through three nights decays by three days.
 
         Returns:
             An application summary (number of affected memories, decay rates used).
         """
         count = self.vault.count()
-        self.vault.multiply_strength(self.daily_rate)
-        self.short_term.decay(self.short_daily)
+        self.vault.multiply_strength(self.daily_rate**days)
+        self.short_term.decay(self.short_daily**days)
         return {
             "decayed_memories": count,
+            "days": days,
             "daily_rate": self.daily_rate,
             "short_daily": self.short_daily,
         }

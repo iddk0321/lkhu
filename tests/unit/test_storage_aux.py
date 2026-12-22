@@ -7,7 +7,7 @@ import numpy as np
 from lkhu.core import vsa
 from lkhu.core.audit import AuditLog
 from lkhu.core.short_term import ShortTermBundle
-from lkhu.core.working_memory import WorkingMemory
+from lkhu.core.working_memory import WorkingMemories, WorkingMemory
 
 DIM = 32
 
@@ -88,30 +88,38 @@ def test_short_term_load_missing_is_empty(tmp_path) -> None:
 
 def test_working_memory_evicts_oldest() -> None:
     wm = WorkingMemory(max_turns=3)
-    for i in range(5):
-        wm.add({"text": f"turn{i}"})
-    assert len(wm) == 3
-    texts = [t["text"] for t in wm.turns]
-    assert texts == ["turn2", "turn3", "turn4"]
+    wm.hold([f"m{i}" for i in range(5)])
+    assert wm.held == ["m2", "m3", "m4"]
 
 
-def test_working_memory_recent_order() -> None:
+def test_working_memory_reholding_refreshes_position() -> None:
+    wm = WorkingMemory(max_turns=2)
+    wm.hold(["a", "b"])
+    wm.hold(["a"])
+    wm.hold(["c"])
+    assert wm.held == ["a", "c"]
+
+
+def test_working_memory_idle() -> None:
     wm = WorkingMemory(max_turns=10)
-    for i in range(5):
-        wm.add({"text": f"t{i}"})
-    recent = wm.recent(2)
-    assert [t["text"] for t in recent] == ["t3", "t4"]
+    wm.hold(["x"], at=1000.0)
+    assert wm.is_idle(idle_minutes=30, now=1000.0 + 31 * 60)
+    assert not wm.is_idle(idle_minutes=30, now=1000.0 + 10 * 60)
 
 
-def test_working_memory_idle_flush() -> None:
-    wm = WorkingMemory(max_turns=10)
-    wm.add({"text": "x"}, at=1000.0)
-    assert wm.should_flush(idle_minutes=30, now=1000.0 + 31 * 60)
-    assert not wm.should_flush(idle_minutes=30, now=1000.0 + 10 * 60)
+def test_working_memories_are_separate_per_session() -> None:
+    wms = WorkingMemories()
+    wms.hold("s1", ["a"])
+    wms.hold("s2", ["b"])
+    wms.hold("", ["c"])  # no session, nothing to hold it in
+    assert wms.held("s1") == {"a"}
+    assert wms.held("") == set()
+    wms.clear("s1")
+    assert wms.held("s1") == set()
+    assert wms.held("s2") == {"b"}
 
 
-def test_working_memory_clear() -> None:
-    wm = WorkingMemory(max_turns=10)
-    wm.add({"text": "x"})
-    wm.clear()
-    assert len(wm) == 0
+def test_working_memories_forget_idle_sessions() -> None:
+    wms = WorkingMemories(idle_minutes=0)
+    wms.hold("s1", ["a"])
+    assert wms.held("s1") == set()

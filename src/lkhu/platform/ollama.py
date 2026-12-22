@@ -7,15 +7,18 @@ helps with detection/model checks/automatic pull.
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 
-__all__ = ["OllamaEmbedder", "ollama_available"]
+__all__ = ["OllamaEmbedder", "configured_embedder", "ollama_available"]
 
 DEFAULT_MODEL = "snowflake-arctic-embed2"  # 1024-dim multilingual; best retrieval in lkhu eval
 DEFAULT_DIM = 1024
 
 
-def _client(host: str | None = None):
+def _client(host: str | None = None) -> Any:
     """Create an ollama client (lazy import)."""
     import ollama
 
@@ -97,3 +100,16 @@ class OllamaEmbedder:
         """Pull the model if it is missing (requires network)."""
         if not self.has_model():
             _client(self.host).pull(self.model)
+
+
+def configured_embedder(base: str | Path | None = None) -> OllamaEmbedder:
+    """The embedder named by ``encoder.model`` / ``encoder.dim`` in the user's config.
+
+    Args:
+        base: Data root override (for testing).
+    """
+    from lkhu.config.loader import load_config
+    from lkhu.platform.paths import LkhuPaths
+
+    enc = load_config(LkhuPaths(base=base).config_path)["encoder"]
+    return OllamaEmbedder(model=enc["model"], dim=int(enc["dim"]))

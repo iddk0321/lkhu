@@ -33,19 +33,29 @@ def build_server(client: LkhuClient, name: str = "lkhu") -> FastMCP:
     mcp: FastMCP = FastMCP(name)
 
     @mcp.tool
-    def recall(query: str, k: int = 5) -> dict[str, Any]:
-        """Search the top-K relevant memories and decode the synthesized scent into language."""
-        return client.recall(query, k=k)
+    def recall(query: str, k: int = 5, full: bool = False) -> dict[str, Any]:
+        """Search the top-K relevant memories, decoded into one short line each.
+
+        Set full=True only when a line is not enough and the complete stored text is needed.
+        """
+        result = client.recall(query, k=k)
+        if not full:
+            for source in result["sources"]:
+                del source["audit_text"]
+        return result
 
     @mcp.tool
     def remember(content: str, kind: str = "fact") -> dict[str, Any]:
-        """Store an explicit memory strongly."""
+        """Store an explicit memory strongly. kind says what it is: fact, decision, preference…"""
         res = client.remember(content, kind=kind)
         return {"id": res["id"], "stored": True}
 
     @mcp.tool
     def forget(query: str, confirm: bool = False) -> dict[str, Any]:
-        """Archive memories matching the query (audit is preserved)."""
+        """Archive memories matching the query (audit is preserved).
+
+        Without confirm it only lists the matches: check them first, then confirm.
+        """
         return client.forget(query, confirm=confirm)
 
     @mcp.tool

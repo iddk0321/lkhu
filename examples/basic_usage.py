@@ -12,7 +12,7 @@ from lkhu.platform.ollama import OllamaEmbedder
 
 def main() -> None:
     # First run only: create the data directory and codebook (preserved if they exist).
-    initialize(register_mcp=False)
+    initialize()
 
     engine = LkhuEngine.open(embedder=OllamaEmbedder())
     try:

@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from lkhu.core import noise
 from lkhu.core.encoder import HashingEmbedder
 from lkhu.core.engine import LkhuEngine, initialize
 from lkhu.server import hooks
@@ -16,7 +17,7 @@ from lkhu.server.daemon import DaemonServer
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LKHU_DATA", str(tmp_path / "data"))
-    initialize(base=None, mcp_config_path=tmp_path / "claude.json")
+    initialize()
     engine = LkhuEngine.open(embedder=HashingEmbedder(dim=1024))
     server = DaemonServer(engine, host="127.0.0.1", port=0)
     server.start_background()
@@ -41,7 +42,7 @@ def test_user_prompt_injects_and_saves(client) -> None:
     client.remember("The main language is Python and development is on macOS", kind="fact")
     before = client.status()["total_memories"]
     out = hooks.handle_user_prompt(
-        {"prompt": "what was my development language again", "session_id": "s"}, client
+        {"prompt": "what is the main development language", "session_id": "s"}, client
     )
     # Related memory injected
     assert "Python" in out["hookSpecificOutput"]["additionalContext"]
@@ -94,30 +95,30 @@ def test_dispatch_unknown_event_is_pass(client) -> None:
 
 def test_strip_removes_system_blocks() -> None:
     txt = "<task-notification>background task done</task-notification>actually important content"
-    out = hooks._strip_noise(txt)
+    out = noise.strip_noise(txt)
     assert "task-notification" not in out and "background task" not in out
     assert "actually important content" in out
 
 
 def test_strip_removes_injected_lkhu_context() -> None:
     txt = "## Related memories (lkhu)\n- old memory one\n- old memory two\nMy real question is this"
-    out = hooks._strip_noise(txt)
+    out = noise.strip_noise(txt)
     assert "old memory" not in out  # prevents re-save loop
     assert "real question" in out
 
 
 def test_clean_assistant_removes_code() -> None:
     txt = "The cause was a race condition, fixed with a mutex ```python\nx = 1\n``` that's all"
-    out = hooks._clean_assistant(txt)
+    out = noise.clean_reply(txt)
     assert "x = 1" not in out
     assert "fixed with a mutex" in out
 
 
 def test_is_trivial() -> None:
-    assert hooks._is_trivial("ㅇㅇ")
-    assert hooks._is_trivial("응 그래")
-    assert hooks._is_trivial("ㅇㅇ해봐")
-    assert not hooks._is_trivial("my name is Donguk and I use macOS")
+    assert noise.is_trivial("ㅇㅇ")
+    assert noise.is_trivial("응 그래")
+    assert noise.is_trivial("ㅇㅇ해봐")
+    assert not noise.is_trivial("my name is Donguk and I use macOS")
 
 
 # ── Noise filter (integration) ─────────────────────────────────────────────

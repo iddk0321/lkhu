@@ -25,16 +25,14 @@ codebook:
     - K_PROJECT
     - K_FILE
     - K_LANGUAGE
-  auto_discovery: true
   random_seed: null  # generated from OS entropy at init, then permanently fixed
 
-working_memory:
+working_memory:             # per session: memories already in the conversation are not recalled again
   max_turns: 50
   flush_idle_minutes: 30
 
 short_term:
-  retention_days: 3
-  daily_decay: 0.7
+  daily_decay: 0.7          # nearly gone after 3 days
 
 long_term:
   daily_decay: 0.99
@@ -52,26 +50,28 @@ recall:
     recency: 0.2
   reinforce_sim_threshold: 0.58  # only genuine hits (cosine ≥) get Hebbian reinforcement; below
                                  # this, noise is never reinforced so it decays out of the way
-  min_similarity: 0.0   # optional: drop recall candidates below this cosine to trim low-relevance
-                        # noise. Off by default — the right value is embedder-specific (e.g. ~0.30
-                        # for snowflake-arctic-embed2); measure with `lkhu eval` before enabling.
+  min_similarity: 0.0   # optional: drop recall candidates below this cosine. Off by default — the
+                        # right value is embedder-specific; measure with `lkhu eval` first.
+  inject_min_similarity: 0.30  # same, for memories injected automatically on every prompt: weak
+                               # matches cost tokens nobody asked for
+  forget_min_similarity: 0.45  # `forget` only touches memories at least this close to the query
 
 decoder:
   tier1_audit_max_len: 150
-  tier2_unbind_threshold: 0.7
+  tier2_unbind_threshold: 0.25  # a bound fact reads back at ≤ 0.55, an absent one near 0
   tier3_llm_max_tokens: 80
 
 consolidation:
-  schedule_cron: "0 3 * * *"   # 03:00 daily
+  schedule_cron: "0 3 * * *"   # 03:00 daily, local time
   min_session_size: 3
 
 cleansing:
-  schedule_cron: "30 3 * * 0"  # 03:30 Sunday
+  schedule_cron: "30 3 * * 0"  # 03:30 Sunday, local time
   duplicate_threshold: 0.95
   weak_strength: 0.1
   weak_min_age_days: 30
 
-backup:
+backup:                       # number of snapshots kept, -1 keeps all
   daily_retention: 30
   weekly_retention: 12
   monthly_retention: -1

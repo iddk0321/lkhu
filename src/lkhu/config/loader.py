@@ -17,7 +17,8 @@ __all__ = ["load_defaults", "load_config", "deep_merge"]
 def load_defaults() -> dict[str, Any]:
     """Read the default config bundled with the package."""
     text = importlib.resources.files("lkhu.config").joinpath("defaults.yaml").read_text("utf-8")
-    return yaml.safe_load(text)
+    defaults: dict[str, Any] = yaml.safe_load(text)
+    return defaults
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

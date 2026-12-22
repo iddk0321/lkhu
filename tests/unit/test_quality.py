@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from lkhu.core import noise
 from lkhu.core.codebook import Codebook
 from lkhu.core.encoder import Encoder, HashingEmbedder
 from lkhu.core.long_term import LongTermVault
 from lkhu.core.memory import Memory
 from lkhu.core.recall import RecallEngine
-from lkhu.server import hooks
 
 DIM = 64
 KEYS = ["K_TOPIC", "K_DECISION", "K_LANGUAGE", "K_FILE", "K_PREFERENCE", "K_PROJECT"]
@@ -19,21 +19,21 @@ KEYS = ["K_TOPIC", "K_DECISION", "K_LANGUAGE", "K_FILE", "K_PREFERENCE", "K_PROJ
 
 
 def test_is_noise_drops_url_and_symbols() -> None:
-    assert hooks._is_noise("https://github.com/DDDangkong/lkhu")
-    assert hooks._is_noise("👍👍🔥")
-    assert hooks._is_noise("...")
-    assert hooks._is_noise("   ")
+    assert noise.is_noise("https://github.com/DDDangkong/lkhu")
+    assert noise.is_noise("👍👍🔥")
+    assert noise.is_noise("...")
+    assert noise.is_noise("   ")
 
 
 def test_is_noise_keeps_real_content_in_any_language() -> None:
-    assert not hooks._is_noise("The backend uses FastAPI and Python 3.11.")
-    assert not hooks._is_noise("프론트엔드는 React와 TypeScript를 사용한다.")
+    assert not noise.is_noise("The backend uses FastAPI and Python 3.11.")
+    assert not noise.is_noise("프론트엔드는 React와 TypeScript를 사용한다.")
 
 
 def test_skip_save_combines_trivial_and_noise() -> None:
-    assert hooks._skip_save("ㅇㅇ")  # trivial (too short)
-    assert hooks._skip_save("🔥🔥🔥")  # noise (no alnum)
-    assert not hooks._skip_save("We decided to use PostgreSQL as the primary database.")
+    assert not noise.worth_saving("ㅇㅇ")  # trivial (too short)
+    assert not noise.worth_saving("🔥🔥🔥")  # noise (no alnum)
+    assert noise.worth_saving("We decided to use PostgreSQL as the primary database.")
 
 
 # ── gated Hebbian reinforcement ──────────────────────────────────────────────

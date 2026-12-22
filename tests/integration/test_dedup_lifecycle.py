@@ -32,11 +32,11 @@ def test_run_due_lifecycle_runs_then_is_idempotent(engine) -> None:
     for text in ("decision one about api", "decision two about auth", "decision three about db"):
         engine.observe(text, session_id="sess")
 
-    ran = engine.run_due_lifecycle()
+    ran = engine.lifecycle.run_due()
     assert "daily" in ran  # nothing had run before → daily fires
     assert engine.paths.lifecycle_state_path.exists()
 
-    again = engine.run_due_lifecycle()
+    again = engine.lifecycle.run_due()
     assert again == {}  # fresh within the window → nothing re-runs
 
 
@@ -62,6 +62,6 @@ def test_reembed_rebuilds_vectors_preserving_metadata(engine) -> None:
 def test_consolidation_actually_produces_summary(engine) -> None:
     for text in ("api uses rest", "auth uses jwt tokens", "db is postgres for records"):
         engine.observe(text, session_id="sess")
-    engine.run_due_lifecycle()
+    engine.lifecycle.run_due()
     summaries = [m for m in engine.vault.all() if m.kind == "summary"]
     assert len(summaries) == 1

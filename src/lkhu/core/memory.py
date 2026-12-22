@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 
-__all__ = ["Memory", "MemoryKind", "uuid7", "now_iso"]
+__all__ = ["Memory", "MemoryKind", "uuid7", "now_iso", "clip", "repeats"]
 
 # kind enum: turn | summary | merged | explicit
 MemoryKind = str
@@ -46,6 +46,17 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def clip(text: str, max_len: int) -> str:
+    """Squeeze text onto one line of at most ``max_len`` characters."""
+    line = " ".join(text.split())
+    if len(line) <= max_len:
+        return line
+    return line[: max(0, max_len - 1)].rstrip() + "…"
+
+
+_QUOTE_LEN = 40  # a summary quotes at least this much of a member (see ``consolidator``)
+
+
 @dataclass
 class Memory:
     """A memory unit in long-term storage.
@@ -62,6 +73,8 @@ class Memory:
         id: UUIDv7.
         rowid: SQLite integer PK (used as the FAISS id). None when not yet stored.
         archived: Whether it has been archived.
+        label: What an explicit memory is about (decision, preference, …), as given to
+            ``remember``. Empty when unspecified.
     """
 
     vector: np.ndarray
@@ -76,9 +89,16 @@ class Memory:
     id: str = field(default_factory=uuid7)
     rowid: int | None = None
     archived: bool = False
+    label: str = ""
 
     def __post_init__(self) -> None:
         self.vector = np.asarray(self.vector, dtype=np.float32)
+
+    def line(self, max_len: int | None = None) -> str:
+        """The memory as a single readable line, prefixed with its label if it has one."""
+        prefix = f"[{self.label}] " if self.label else ""
+        text = " ".join(self.audit_text.split())
+        return prefix + (clip(text, max_len) if max_len is not None else text)
 
     @classmethod
     def make(
@@ -89,6 +109,7 @@ class Memory:
         session_id: str = "",
         strength: float | None = None,
         source_ids: list[str] | None = None,
+        label: str = "",
     ) -> Memory:
         """Create a new Memory, applying the default strength for the kind."""
         return cls(
@@ -98,4 +119,14 @@ class Memory:
             session_id=session_id,
             strength=strength if strength is not None else DEFAULT_STRENGTH.get(kind, 1.0),
             source_ids=source_ids or [],
+            label=label,
         )
+
+
+def repeats(a: Memory, b: Memory) -> bool:
+    """Whether showing both would say the same thing twice: a summary and a member it quotes."""
+    for summary, member in ((a, b), (b, a)):
+        if member.id in summary.source_ids:
+            opening = " ".join(member.audit_text.split())[:_QUOTE_LEN]
+            return opening in " ".join(summary.audit_text.split())
+    return False
